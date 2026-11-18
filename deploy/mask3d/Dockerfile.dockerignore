@@ -1,0 +1,12 @@
+**
+!third_party/
+!third_party/Mask3D/
+!third_party/Mask3D/**
+!third_party/MinkowskiEngine/
+!third_party/MinkowskiEngine/**
+!deploy/
+!deploy/mask3d/
+!deploy/mask3d/Dockerfile
+**/.git
+**/__pycache__
+**/build

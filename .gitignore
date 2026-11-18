@@ -58,3 +58,10 @@ Thumbs.db
 
 # 로그
 *.log
+
+# Mask3D build dependencies are separate upstream checkouts, not project source.
+/third_party/
+
+# Also ignore shared data/environment symlinks in linked worktrees.
+/data
+/.venv

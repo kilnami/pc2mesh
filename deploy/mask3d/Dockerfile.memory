@@ -1,0 +1,3 @@
+FROM pc2mesh-mask3d:torch113
+COPY patch_memory.py /opt/patch_memory.py
+RUN python /opt/patch_memory.py
