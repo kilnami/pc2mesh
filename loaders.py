@@ -73,12 +73,21 @@ def read_las(path):
 
 def read_e57(path):
     """E57을 읽는다. 스캔이 여러 개면 각 스캔의 자세(pose)를 적용해 하나로 합친다."""
+    return read_e57_with_sensors(path)[0]
+
+
+def read_e57_with_sensors(path):
+    """read_e57과 같고, 스캔 위치(센서 위치, 합친 좌표계)도 돌려준다: (PointCloud, N x 3 또는 None).
+    자세가 하나도 안 들어 있으면(전부 원점, 단위 회전: CloudCompare로 잘라 낸 파일 등) 위치를 모르는 것이라 None."""
     import pye57  # E57을 읽을 때만 필요해서 여기서 불러온다
 
     e57 = pye57.E57(path)
-    pts, cols = [], []
+    pts, cols, pos, has_pose = [], [], [], False
     for i in range(e57.scan_count):
         d = e57.read_scan(i, colors=True, ignore_missing_fields=True, transform=True)
+        h = e57.get_header(i)
+        pos.append(np.asarray(h.translation, dtype=np.float64))
+        has_pose |= bool(np.any(np.abs(pos[-1]) > 1e-9) or np.abs(np.asarray(h.rotation) - [1, 0, 0, 0]).max() > 1e-9)
         valid = np.ones(len(d["cartesianX"]), dtype=bool)
         if "cartesianInvalidState" in d:  # 0 = 정상, 1 = 방향만 있음, 2 = 측정 실패
             valid = d["cartesianInvalidState"] == 0
@@ -89,7 +98,7 @@ def read_e57(path):
     pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.vstack(pts)))
     if len(cols) == len(pts):
         pcd.colors = o3d.utility.Vector3dVector(np.vstack(cols))
-    return pcd
+    return pcd, (np.array(pos) if has_pose else None)
 
 
 def load_reference_normals(path):

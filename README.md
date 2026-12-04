@@ -5,7 +5,7 @@
 넓은 현장은 타일로 나눠 월드 하나로 내보내고, 로봇 주행용 nav2 지도까지 만든다.
 
 ```
-점군 → 불러오기·좌표 정리 → 진단·추천 → 방 밖 자르기·이상치 제거 → 법선(축 + 부호)
+점군 (시점이 여러 개면 정합해서 합치기) → 불러오기·좌표 정리 → 진단·추천 → 방 밖 자르기·이상치 제거 → 법선(축 + 부호)
      → 재구성(Poisson / Ball Pivoting) → 정리 → 삼각형 줄이기(보기용 / 충돌용) → 텍스처 굽기
      → URDF / SDF 내보내기 → PyBullet·Gazebo 검증 → (넓은 현장) 타일 분할 → nav2 지도
 ```
@@ -20,9 +20,11 @@
 | | `22_preprocess.py` | 복셀 다운샘플링과 통계적 이상치 제거 |
 | | `23_normals.py` | 법선 추정: PCA로 축을 구하고 부호를 `none` / `sensor` / `tangent`로 정한다 |
 | | `24_reconstruct.py` | Poisson(raw, trim)과 Ball Pivoting을 정답 메시와 비교한다 |
-| 3 실제 데이터 | `31_prepare.py` | 불러오기, 다운샘플, 법선 반경·Poisson depth·부호 방식 추천(`inspect.json`) |
+| 3 실제 데이터 | `30_register.py` | 여러 시점의 스캔 파일을 하나의 좌표계로 정합해서 합친다 (FPFH + RANSAC, GICP, 포즈 그래프). 겹침·오차 기준과 이중벽 검사에 못 미치면 합치지 않고 멈춘다. 스캔 위치(E57 자세 또는 `--origin-is-sensor`)도 저장해 32번이 센서 기준으로 법선 부호를 정하게 한다 |
+| | `31_prepare.py` | 불러오기, 다운샘플, 법선 반경·Poisson depth·부호 방식 추천(`inspect.json`) |
 | | `32_clean_normals.py` | 방 밖 자르기, 이상치 제거, 가상 센서·혼합 법선 부호, 정답 없는 부호 검증 |
 | | `33_reconstruct_eval.py` | 재구성 결과를 더 좋은 스캐너의 정답 점과 비교한다 (정확도, 완성도, F) |
+| | `46_next_views.py` | 구멍(Poisson이 지어낸 면) 중 기존 스캐너에서 안 보이는 것을 가림 구멍으로 보고, 어디서 한 번 더 찍으면 가장 많이 메워지는지 위치를 추천한다 (`next_views.json`, `next_views.png`) |
 | | `37_score_normals.py` | 법선 부호를 정답 법선으로 채점한다 |
 | 4 내보내기 | `34_export.py` | 메시 정리, 삼각형 줄이기, 충돌용 바닥 구멍 패치, 텍스처 굽기, OBJ / GLB / URDF / SDF 저장 |
 | | `35_check_pybullet.py` | PyBullet에서 광선 검사와 공 떨어뜨리기 |
