@@ -96,6 +96,10 @@ PLUGINS = """    <!-- 월드 플러그인 (Gazebo Fortress 이름). Garden 이�
     </plugin>
 """
 
+# Gazebo Garden 이후(Harmonic 포함)는 플러그인 이름이 gz-sim-<이름>-system / gz::sim::systems::<이름> 이다
+PLUGINS_HARMONIC = (PLUGINS.replace("ignition-gazebo-", "gz-sim-").replace("ignition::gazebo::systems::", "gz::sim::systems::")
+                    .replace("(Gazebo Fortress 이름). Garden 이상이면 gz-sim-<이름>-system / gz::sim::systems::<이름>", "(Gazebo Harmonic 이름)"))
+
 WORLD_SDF = """<?xml version="1.0"?>
 <!-- 타일로 나눈 월드. 타일 모델은 models/ 폴더에 있다 (README.txt 의 실행 방법 참고) -->
 <sdf version="1.9">
@@ -398,7 +402,9 @@ def main():
     parser.add_argument("--no-wall-skirt", action="store_true", help="벽 밑을 바닥까지 내리는 벽 치마를 넣지 않는다 (34번의 wall_skirt)")
     parser.add_argument("--density-quantile", type=float,
                         help=f"Poisson 밀도 trim: 점 밀도 하위 이 비율의 꼭짓점을 자른다 (기본 33번과 같은 {m33.DENSITY_QUANTILE}). "
-                             "--with-objects 로 물체를 빼면 가짜 면이 줄어서 이 비율이 진짜 벽·천장 가장자리를 깎는다 (합성 방에서 구조물 완성도 96.4%, 0.01 이면 99.8%)")
+                             "--with-objects 로 물체를 빼면 가짜 면이 줄어서 이 비율이 진짜 벽·천장 가장자리를 깎는다 (합성 방에서 구조물 완성도 96.4%%, 0.01 이면 99.8%%)")
+    parser.add_argument("--gz", choices=["fortress", "harmonic"], default="fortress",
+                        help="world.sdf 에 쓸 Gazebo 플러그인 이름 (fortress=ROS 2 Humble의 ign, harmonic=ROS 2 Jazzy의 gz). 기본 fortress")
     parser.add_argument("--with-objects", action="store_true",
                         help="43번이 만든 물체 모델(data/<이름>/objects/)을 월드에 include 하고, 그 물체의 점은 타일에서 뺀다")
     parser.add_argument("--floor-support", action="store_true",
@@ -521,7 +527,7 @@ def main():
     if object_rows:
         shutil.copyfile(folder / "objects" / "objects.json", out / "objects.json")
     (out / "world.sdf").write_text(WORLD_SDF.format(world=WORLD.format(name=args.name.replace("/", "_")),
-                                                    plugins=PLUGINS, includes=includes))
+                                                    plugins=PLUGINS_HARMONIC if args.gz == "harmonic" else PLUGINS, includes=includes))
     lines = ",\n".join("    " + json.dumps(dict(model=t["name"], level=LEVEL, bounds=[float(v) for v in t["bounds"]]))
                        for t in todo)  # 타일 하나가 한 줄
     (out / "tiles.json").write_text('{\n  "schema": "world_tiles/v1",\n  "tiles": [\n' + lines + "\n  ]\n}\n")
