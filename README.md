@@ -35,6 +35,7 @@
 | | `41_tiles_variant.py` | `38_tiles.py --floor-support`로 만든 패키지에서 받침 상자만 뺀 시험용 사본을 만든다 (받침이 없는 기본 패키지에는 쓸 수 없다) |
 | | `45_tiles_flat_floor.py` | 타일 패키지에서 충돌 바닥의 높이만 z = 0 으로 평평하게 맞춘 시험용 사본을 만든다 (Go2 가 못 걷는 이유가 울퉁불퉁한 충돌 바닥인지 가리려고) |
 | 6 물체 | `42_objects.py` | 점군에서 구조물(바닥·벽·지붕)을 빼고 남은 점을 물체별 덩어리로 나눈다 (합성 방은 정답 물체로 채점. 공장은 아직 안 됨) |
+| | `42_objects_sam3.py` | 42번 대신 이미지 모델 SAM 3 (`facebook/sam3`, CUDA GPU)로 구조물·물체를 나눈다. 점군을 방 안 여러 곳에서 렌더링해 글 프롬프트(floor, wall, desk, chair …)로 마스크를 받고 점으로 되돌린다. 출력이 42번과 같아 43번·`38_tiles.py --with-objects` 가 그대로 읽는다. torch·transformers·scipy 가 있는 별도 파이썬으로 돌린다 (open3d 없이) |
 | | `43_object_models.py` | 물체 덩어리마다 모델 폴더(보기용·충돌용 메시, 텍스처, model.sdf)를 만든다. `38_tiles.py --with-objects` 가 이 모델들을 월드에 `<pose>` 와 함께 include 하고 그 물체 점은 타일에서 뺀다 |
 | | `47_score_seg.py` | 42번이 나눈 결과를 AP25·AP50·PQ(Panoptic Quality)로 채점한다. 합성 방과 S3DIS 방의 정답을 쓰고, 인스턴스 하나씩과 맞닿은 묶음 두 가지 단위로 센다. 예측에 신뢰도가 없어서 AP 는 정밀도 x 재현율이다 |
 | 공통 | `loaders.py`, `common.py`, `view.py` | 파일 불러오기, 공통 함수, 3D 뷰어 |
