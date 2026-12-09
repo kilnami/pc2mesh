@@ -33,6 +33,7 @@ from common import DATA_DIR
 
 m35 = importlib.import_module("35_check_pybullet")  # 공 위치, 판정, 높이 계산
 m36 = importlib.import_module("36_check_gazebo")    # ign 호출, 카메라 메시지, 공 SDF
+m38 = importlib.import_module("38_tiles")           # 이웃 타일 찾기 (touching_pairs)
 
 # ---- 바꿔볼 만한 파라미터 ----
 SEAM_STEP = 0.25            # 경계선 위에 공을 놓는 간격 [m]
@@ -167,6 +168,22 @@ def explain_fallen(start, end, axis, mesh):
     print(f"  빠진 공 {len(fell)}개: 경계 틈 {gap}개, 경계 양쪽에 원래 면이 없는 곳 {hole}개, 굴러가서 다른 곳에서 빠짐 {rolled}개")
 
 
+def seam_junction(tiles, pairs):
+    """경계 사진을 찍을 자리: 타일 셋 이상의 모서리가 만나는 점(십자·T자). 없으면 가장 긴 이음매 구간의 가운데. 이음매가 없으면 None.
+    2 x 2 격자면 한가운데 십자다 (예전과 같다)."""
+    corners = {(round(x, 3), round(y, 3)) for t in tiles for x in (t["bounds"][0], t["bounds"][2]) for y in (t["bounds"][1], t["bounds"][3])}
+    def meeting(pt):   # 이 점이 경계(안쪽 또는 둘레)에 닿는 타일 수
+        return sum(1 for t in tiles if t["bounds"][0] - 1e-3 <= pt[0] <= t["bounds"][2] + 1e-3 and t["bounds"][1] - 1e-3 <= pt[1] <= t["bounds"][3] + 1e-3)
+    best = sorted((c for c in corners if meeting(c) >= 3), key=lambda c: (-meeting(c), c))
+    if best:
+        return best[0]
+    if not pairs:
+        return None
+    _, _, axis, c, lo, hi = max(pairs, key=lambda p: p[5] - p[4])
+    mid = (lo + hi) / 2
+    return (c, mid) if axis == 0 else (mid, c)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("name", help="data/ 아래 폴더 이름 (38번까지 마친 것)")
@@ -194,13 +211,13 @@ def main():
     print(f"[문법 검사] ign sdf -k world.sdf: {r.stdout.strip() or r.stderr.strip()}")
 
     # 카메라 두 대: 전체, 경계 교차점 가까이
-    xs = sorted({v for t in tiles for v in (t["bounds"][0], t["bounds"][2])})[1:-1]
-    ys = sorted({v for t in tiles for v in (t["bounds"][1], t["bounds"][3])})[1:-1]
+    pairs = m38.touching_pairs([dict(name=t["model"], bounds=t["bounds"]) for t in tiles])   # 경계 좌표로 찾은 이웃: (a, b, 축, 선 위치 c, 구간 lo, hi)
+    junction = seam_junction(tiles, pairs)
     w, h = m35.IMAGE_SIZE
     hfov = 2 * np.arctan(np.tan(m36.CAMERA_VFOV / 2) * w / h)
     cams = {"cam_overview": (eye, target)}
-    if xs and ys:
-        c = np.array([xs[0], ys[0], 0.5])
+    if junction is not None:
+        c = np.array([junction[0], junction[1], 0.5])
         cams["cam_seam"] = (tuple(c + SEAM_EYE_OFFSET), tuple(c))
     cam_xml = "".join(CAMERA.format(name=n, pose=m36.camera_pose(e, t), hfov=hfov, w=w, h=h) for n, (e, t) in cams.items())
 
@@ -222,13 +239,12 @@ def main():
     for t in tiles:
         merged += o3d.io.read_triangle_mesh(str(models / t["model"] / "collision.obj"))
     rand_xyz = m35.drop_positions(merged)
-    x_lo, x_hi = min(t["bounds"][0] for t in tiles), max(t["bounds"][2] for t in tiles)
-    y_lo, y_hi = min(t["bounds"][1] for t in tiles), max(t["bounds"][3] for t in tiles)
-    seam_xy = [(c, y) for c in xs for y in np.arange(y_lo, y_hi, SEAM_STEP)] + \
-              [(x, c) for c in ys for x in np.arange(x_lo, x_hi, SEAM_STEP)]
-    seam_axis = np.array([0] * (len(xs) * len(np.arange(y_lo, y_hi, SEAM_STEP))) +
-                         [1] * (len(ys) * len(np.arange(x_lo, x_hi, SEAM_STEP))))  # 경계선과 수직인 축 (x = c 선이면 0)
-    seam_xy = np.array(seam_xy).reshape(-1, 2)
+    seam_xy, seam_axis = [], []   # 이웃 타일이 실제로 맞닿은 구간 위에만 놓는다 (격자가 아니면 경계선이 타일 전체를 가로지르지 않는다)
+    for _, _, axis, c, lo, hi in pairs:
+        for v in np.arange(lo, hi, SEAM_STEP):
+            seam_xy.append((c, v) if axis == 0 else (v, c))
+            seam_axis.append(axis)                  # 경계선과 수직인 축 (x = c 선이면 0)
+    seam_xy, seam_axis = np.array(seam_xy).reshape(-1, 2), np.array(seam_axis, dtype=int)
     z = m35.mesh_heights(merged, seam_xy)
     ok = np.isfinite(z)
     seam_xyz, seam_axis = np.c_[seam_xy[ok], z[ok] + m35.DROP_ABOVE], seam_axis[ok]

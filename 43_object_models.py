@@ -4,6 +4,10 @@
 42번이 점군을 구조물과 물체 덩어리로 나눴다. 이 파일은 물체 덩어리마다 Gazebo 모델 폴더를 만든다.
 타일(38번 --with-objects)이 이 모델들을 월드에 <include> 한다. 책임님이 바라는 '물체를 따로 객체로' 의 모양이다.
 
+어떤 덩어리를 모델로 만드나 (select_objects): 점이 MODEL_MIN_POINTS 이상이고, --target-size 를 주면 상자 부피가 목표 부피 x 계수 이상이고, 검토 목록
+(objects_review.json: 사람이 구조 조각이라고 정한 상자)에 없는 것. 나머지는 지우지 않고 구조물(타일)에 남아서 장애물로 계속 보인다 (skipped.json 에 이유).
+모델로 만들 물체 중 판처럼 얇거나 큰 덩어리·기둥 같은 것은 review_candidates.json 에 후보로 적는다. 자동으로 빼지는 않는다.
+
 하는 일 (물체마다)
   1) 점 모으기: 42번 labels 에서 그 물체의 점. 점이 MODEL_MIN_POINTS 보다 적으면 모델로 만들지 않고 구조물(타일)에 둔다.
   2) 재구성과 정리: 38번의 Poisson(밀도 trim)과 34번의 clean 을 그대로 쓴다. 작은 물체의 가는 다리가 지워지지 않게
@@ -36,7 +40,7 @@
   - 회전(yaw)은 0, static 이다 (움직이는 물체, 질량·관성은 없다).
 
 입력: data/<이름>/normals.ply, objects.npz, objects.json (42번), inspect.json
-출력: data/<이름>/objects/models/<f1_obj_NNN>/ 와 data/<이름>/objects/objects.json
+출력: data/<이름>/objects/models/<f1_obj_NNN>/ 와 data/<이름>/objects/objects.json (--level 로 층을 주면 f2_obj_NNN 처럼 접두사가 바뀐다)
       (objects.json: 만든 모델 목록. 이름, 원점 위치(pose), 크기, 점 수, 삼각형 수. 38번이 읽는다)
 
 실행:
@@ -48,11 +52,12 @@ import importlib
 import json
 import shutil
 import time
+from pathlib import Path
 
 import numpy as np
 import open3d as o3d
 
-from common import DATA_DIR
+from common import DATA_DIR, iou_3d, level_prefix
 
 # 파일 이름이 숫자로 시작해서 import 문 대신 씀
 m34 = importlib.import_module("34_export")
@@ -60,8 +65,13 @@ m38 = importlib.import_module("38_tiles")
 m42 = importlib.import_module("42_objects")
 
 # ---- 바꿔볼 만한 파라미터 ----
-OBJ_PREFIX = "f1_obj"        # 모델 이름 앞부분 (<OBJ_PREFIX>_000). 타일은 f1_struct_*
+LEVEL = "1F"               # --level 기본값. 모델 이름은 <층 접두사>_obj_000 (1F 는 f1_obj_000). 타일은 f1_struct_*
 MODEL_MIN_POINTS = 300       # 점이 이보다 적은 덩어리는 모델로 만들지 않고 구조물에 둔다
+TARGET_FACTOR = 0.5          # --target-size 의 부피에 곱하는 계수: 스캔이 부분만 보면 상자 부피가 작게 나오므로 목표의 절반까지 모델로 만든다
+REVIEW_IOU = 0.3             # 검토 목록의 상자와 이만큼 겹치는 덩어리는 목록의 것과 같은 물체로 본다 (다시 돌려 번호가 바뀌어도 이어진다)
+SHEET_THIN = 0.09            # 검토 후보: 점의 퍼짐(주성분 표준편차) 가장 작은 방향 / 가장 큰 방향이 이 이하이면 판처럼 얇다
+BIG_EXTENT = 2.0             # 검토 후보: 가장 긴 변이 이보다 길면 가구 하나가 아닐 수 있다 [m]
+PILLAR_H, PILLAR_W = 2.0, 1.2   # 검토 후보: 높이가 PILLAR_H 이상인데 바닥 쪽 긴 변이 PILLAR_W 이하이면 기둥·문 같은 구조 조각일 수 있다 [m]
 MIN_PIECE = 20               # 정리: 삼각형이 이보다 적은 떠 있는 조각은 지운다
 FLOOR_BAND = m34.FLOOR_BAND  # 42번이 바닥으로 뺀 높이 [m]
 FOOT_BLEND = 0.10            # 발 늘이기: 바닥 위 FLOOR_BAND 에서 여기까지(이만큼 위까지) 늘려 바닥에 닿게 한다 [m]
@@ -100,6 +110,63 @@ def pick_collision(mesh):
             break
         best = cand
     return best
+
+
+def parse_size(text):
+    """'1.2x0.6x0.75' -> 부피 [m³]"""
+    parts = [float(v) for v in text.lower().split("x")]
+    if len(parts) != 3 or min(parts) <= 0:
+        raise ValueError(f"--target-size 는 가로x세로x높이 [m] 세 개여야 한다 (예: 1.2x0.6x0.75): {text!r}")
+    return parts[0] * parts[1] * parts[2]
+
+
+def bbox_volume(o):
+    return float(np.prod(np.subtract(o["max"], o["min"])))
+
+
+def review_match(box, review, iou_min=REVIEW_IOU):
+    """검토 목록(사람이 구조 조각이라고 정한 상자들)에서 box 와 가장 많이 겹치는 것의 이유. iou_min 미만이면 None."""
+    best = max(((iou_3d(box, r["bbox"]), r["why"]) for r in review), default=(0.0, None))
+    return best[1] if best[0] >= iou_min else None
+
+
+def select_objects(objects, label_counts, min_points, min_volume=None, review=(), iou_min=REVIEW_IOU):
+    """모델로 만들 덩어리와 건너뛸 덩어리(이유)를 가른다. 건너뛴 덩어리는 지우지 않고 구조물(타일)에 그대로 남는다
+    (38번이 모델이 된 물체의 점만 타일에서 빼므로). 이유의 우선순위:
+      라벨에 점이 없음(42번 라벨에서 이미 구조물로 바꾼 것) -> 점 수 부족 -> 검토 목록 -> 목표 크기 미만(상자 부피 < min_volume)
+    label_counts: 물체 번호 -> 라벨에 있는 점 수. 돌려주는 것: (모델로 만들 것, [dict(id, points, bbox, reason)])"""
+    todo, skipped = [], []
+    for o in objects:
+        box = [*o["min"], *o["max"]]
+        why = review_match(box, review, iou_min)
+        if label_counts.get(o["id"], 0) == 0:
+            reason = "라벨에 점이 없다 (42번 라벨에서 이미 구조물로 바뀜)"
+        elif o["points"] < min_points:
+            reason = f"점 {o['points']}개 < {min_points}개"
+        elif why:
+            reason = f"검토 목록: {why}"
+        elif min_volume is not None and bbox_volume(o) < min_volume:
+            reason = f"상자 부피 {bbox_volume(o):.2f} m³ < 목표 크기 기준 {min_volume:.2f} m³"
+        else:
+            todo.append(o)
+            continue
+        skipped.append(dict(id=o["id"], points=o["points"], bbox=box, reason=reason))
+    return todo, skipped
+
+
+def review_candidate_reasons(P, N):
+    """한 덩어리의 점 P (M, 3)와 법선 N 으로 '구조 조각일 수 있는' 이유 목록. 자동으로 빼지는 않는다 (사람이 검토 목록에 올린다):
+    단순한 얇음 기준은 선반·벽걸이 판·탁자 윗판과 계단·칸막이 조각을 가르지 못했다 (office3f 에서 확인)."""
+    ext = P.max(axis=0) - P.min(axis=0)
+    s = np.sqrt(np.maximum(np.linalg.eigvalsh(np.cov((P - P.mean(axis=0)).T)), 0))[::-1]
+    reasons = []
+    if s[0] > 0 and s[2] / s[0] <= SHEET_THIN:
+        reasons.append(f"얇은 판 (최소/최대 퍼짐 {s[2] / s[0]:.3f})")
+    if max(ext[:2]) > BIG_EXTENT:
+        reasons.append(f"큰 덩어리 (긴 변 {max(ext[:2]):.1f} m)")
+    if ext[2] >= PILLAR_H and max(ext[:2]) <= PILLAR_W:
+        reasons.append(f"천장까지 닿는 가는 기둥 ({max(ext[:2]):.1f} x {ext[2]:.1f} m)")
+    return reasons
 
 
 def build_model(pcd, voxel, standing):
@@ -144,11 +211,19 @@ def main():
     parser.add_argument("name", help="data/<이름>/ (42번까지 마친 것)")
     parser.add_argument("--min-points", type=int, default=MODEL_MIN_POINTS,
                         help=f"점이 이보다 적은 덩어리는 모델로 만들지 않는다 (기본 {MODEL_MIN_POINTS})")
+    parser.add_argument("--target-size", help="찾을 물체의 가로x세로x높이 [m] (예: 책상 1.2x0.6x0.75). 상자 부피가 이 부피 x --target-factor 보다 작은 "
+                                              "덩어리는 모델로 만들지 않고 구조물(타일)에 남긴다 (지우지 않으므로 장애물은 그대로 보인다). 없으면 점 수 기준만")
+    parser.add_argument("--target-factor", type=float, default=TARGET_FACTOR,
+                        help=f"--target-size 부피에 곱하는 계수 (기본 {TARGET_FACTOR:g}: 스캔이 부분만 봐서 상자가 작게 나오는 것을 감안)")
+    parser.add_argument("--review", help="검토 목록 JSON ({'exclude': [{'bbox': [x0,y0,z0,x1,y1,z1], 'why': '...'}]}). 사람이 구조 조각(계단·칸막이·기둥)이라고 정한 "
+                                         "자리: 상자가 겹치는 덩어리는 모델로 만들지 않는다. 기본: data/<이름>/objects_review.json 이 있으면 그것")
     parser.add_argument("--score-synth", action="store_true", help="합성 방(synth_clutter)이면 정답 물체 메시와 비교")
+    parser.add_argument("--level", default=LEVEL, help=f"이 스캔의 층 이름 (1F, 2F, B1). 38번 --level 과 같아야 한다 (기본 {LEVEL})")
     args = parser.parse_args()
     o3d.utility.random.seed(0)   # 면 위에서 점을 뽑는 계산이 무작위라서, 같은 입력이면 같은 결과가 나오게 고정
     m34.TEXTURE_MAX = TEXTURE_PX
 
+    obj_prefix = f"{level_prefix(args.level)}_obj"
     folder = DATA_DIR / args.name
     voxel = json.loads((folder / "inspect.json").read_text())["voxel"]
     pcd = o3d.io.read_point_cloud(str(folder / "normals.ply"))
@@ -162,14 +237,40 @@ def main():
         gt_ids, gt_names = m42.gt_labels(P, args.name)
         gt_meshes = m42.gt_object_meshes(args.name)[1]
 
-    todo = [o for o in objects if o["points"] >= args.min_points]
-    print(f"[물체] 42번이 나눈 덩어리 {len(objects)}개 중 점 {args.min_points}개 이상 {len(todo)}개를 모델로 만든다 "
-          f"(나머지 {len(objects) - len(todo)}개는 구조물에 남는다)")
+    min_volume = parse_size(args.target_size) * args.target_factor if args.target_size else None
+    review_path = Path(args.review) if args.review else folder / "objects_review.json"
+    if args.review and not review_path.exists():
+        parser.error(f"--review 파일이 없다: {review_path}")
+    review = json.loads(review_path.read_text())["exclude"] if review_path.exists() else []
+    counts = np.bincount(labels[labels >= 0], minlength=max(o["id"] for o in objects) + 1)
+    todo, skipped = select_objects(objects, dict(enumerate(counts.tolist())), args.min_points, min_volume, review)
+    why_count = {}
+    for sk in skipped:
+        key = sk["reason"].split(" ")[0] + (" " + sk["reason"].split(" ")[1] if sk["reason"].startswith("검토") else "")
+        why_count[key] = why_count.get(key, 0) + 1
+    print(f"[물체] 42번이 나눈 덩어리 {len(objects)}개 중 {len(todo)}개를 모델로 만든다. 나머지 {len(skipped)}개는 지우지 않고 구조물(타일)에 남는다"
+          + (f" ({', '.join(f'{k} {v}개' for k, v in why_count.items())})" if skipped else ""))
+    if min_volume is not None:
+        print(f"  목표 크기 {args.target_size} m x 계수 {args.target_factor:g} = 상자 부피 {min_volume:.2f} m³ 미만은 모델로 만들지 않는다")
+    if review:
+        print(f"  검토 목록 {review_path.name}: 구조 조각으로 정한 상자 {len(review)}개")
+    (out / "skipped.json").write_text(json.dumps(skipped, indent=1, ensure_ascii=False))
+    normals = np.asarray(pcd.normals)
+    candidates = []
+    for o in todo:   # 모델로 만들 물체 중 구조 조각일 수 있는 것을 사람이 보도록 알린다 (자동으로 빼지 않는다)
+        why = review_candidate_reasons(P[labels == o["id"]], normals[labels == o["id"]])
+        if why:
+            candidates.append(dict(id=o["id"], name=f"{obj_prefix}_{o['id']:03d}", bbox=[*o["min"], *o["max"]], reasons=why))
+    (out / "review_candidates.json").write_text(json.dumps(candidates, indent=1, ensure_ascii=False))
+    if candidates:
+        print(f"[검토 후보] 모델로 만들 물체 중 구조 조각일 수 있는 것 {len(candidates)}개 (자동으로 빼지 않는다. 목록: objects/review_candidates.json)")
+        for c in candidates[:8]:
+            print(f"  {c['name']}: {'; '.join(c['reasons'])}")
     index, t_all = [], time.time()
     for o in todo:
         t0 = time.time()
         k = o["id"]
-        name = f"{OBJ_PREFIX}_{k:03d}"
+        name = f"{obj_prefix}_{k:03d}"
         sel = np.flatnonzero(labels == k)
         built = build_model(pcd.select_by_index(sel), voxel, o["kind"] == "standing")
         if built is None:
@@ -197,7 +298,10 @@ def main():
         print(line + f" ({time.time() - t0:.0f}초)")
         index.append(row)
 
-    (out / "objects.json").write_text(json.dumps(dict(prefix=OBJ_PREFIX, objects=index), indent=1, ensure_ascii=False))
+    (out / "objects.json").write_text(json.dumps(dict(prefix=obj_prefix, level=args.level,
+                                                         selection=dict(min_points=args.min_points, target_size=args.target_size, target_factor=args.target_factor,
+                                                                        min_volume=min_volume, review=review_path.name if review else None, skipped=len(skipped)),
+                                                         objects=index), indent=1, ensure_ascii=False))
     total_v = sum(r["visual_triangles"] for r in index)
     total_c = sum(r["collision_triangles"] for r in index)
     print(f"\n[저장] 모델 {len(index)}개 (보기용 삼각형 합 {total_v:,}개, 충돌용 합 {total_c:,}개) → {out}/models/, {out}/objects.json "

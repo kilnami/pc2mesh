@@ -10,7 +10,11 @@
   1) 나누기: normals.ply(32번 결과)의 점을 바닥 (x, y) 격자 타일로 나눈다. 칸 수는 --grid 로 정하거나
      --tile-size 로 칸 크기를 준다. 타일마다 경계 바깥 OVERLAP 만큼의 점을 더 가져와 재구성한다.
      (Poisson은 점이 끊기는 가장자리에서 면이 부정확하다. 그 가장자리가 타일 밖에 떨어지게 한다)
-     층 나누기(1F, 2F)는 아직 없다: 한 층짜리 현장만 된다 (LEVEL)
+     --adaptive (경량판, 기본은 아님): 칸을 정한 뒤, 점이 있는 바닥 면적(OCC_CELL 칸)이 상한(보기용 예산 / VISUAL_DENSITY)을 넘는 타일만 긴 변의 가운데에서 반으로 가른다
+     (등분, 넘지 않을 때까지 되풀이). 점이 거의 없는 타일은 만들지 않는다. 이웃 타일은 이름이 아니라 경계 좌표로 찾으므로
+     T자 이음매도 된다 (플랫폼도 tiles.json bounds 로 겹침·틈·이음매를 본다. 타일 이름은 유일하기만 하면 된다).
+     층: 한 번에 한 층만 만든다. --level 로 층 이름(1F, 2F, B1)을 주면 tiles.json 의 level 과 모델 이름(2F 는 f2_struct_x0y0)이 따라간다.
+     층별 패키지를 하나로 합치는 도구는 아직 없다 (48번이 층 목록과 타일 색인을 world_index.json 에 적는다)
   2) 타일마다 34번과 같은 과정: Poisson 재구성 → 정리 (34번의 clean)
      Poisson depth는 점 묶음이 작아지면 같이 줄여서 칸 크기를 voxel 근처로 유지한다 (poisson_trim 참고)
   3) 줄이기와 자르기: 순서가 중요하다.
@@ -32,13 +36,16 @@
      물체는 43번 모델 폴더를 models/ 에 복사해 world.sdf 에서 <pose> 와 함께 include 한다 (objects.json 에 목록).
      바닥 패치와 벽 치마는 물체 점까지 넣은 전체 점으로 찾는다. 물체를 뺀 자리는 점이 없지만 점으로 둘러싸인 '못 본 바닥'이라서
      패치가 덮는다 (패치 높이는 주변 메시 바닥을 따른다). 점이 모자라 모델이 안 된 덩어리는 빼지 않고 타일에 남는다.
+     보기용 메시에도 같은 바닥 패치를 넣는다 (--visual-patch, --with-objects 면 기본): 구멍은 보기용 메시에서 따로 찾고, 색은 가까운 바닥 색을
+     번지게 한 꾸며낸 색이다. 물체 include 만 뺀 world_structure.sdf 를 함께 내보내서, 같은 타일로 '물체 있음/없음' 두 월드를 쓴다.
 
 입력: data/<이름>/normals.ply, inspect.json (31, 32번 결과). --with-objects 면 objects.npz (42번)와 objects/ (43번)도
-출력: data/<이름>/tiles/ (world.sdf, tiles.json, models/ (+ 물체 모델, objects.json)), data/<이름>/tiles_report.json
+출력: data/<이름>/tiles/ (world.sdf, tiles.json, models/ (+ 물체 모델, objects.json, world_structure.sdf)), data/<이름>/tiles_report.json
 
 실행:
   python 38_tiles.py factory --grid 2x2 --gt data/factory/gt/prepared.ply
   python 38_tiles.py factory --grid 6x9 --only f1_struct_x2y3   # 한 타일만 (시험용)
+  python 38_tiles.py office3f --grid 2x2 --level 3F             # 3층 한 층짜리 스캔 (타일 이름 f3_struct_x0y0)
 """
 import argparse
 import importlib
@@ -50,7 +57,7 @@ from pathlib import Path
 import numpy as np
 import open3d as o3d
 
-from common import DATA_DIR
+from common import DATA_DIR, level_prefix
 
 m33 = importlib.import_module("33_reconstruct_eval")  # 파일 이름이 숫자로 시작해서 import 문 대신 씀
 m34 = importlib.import_module("34_export")
@@ -58,6 +65,10 @@ m34 = importlib.import_module("34_export")
 # ---- 바꿔볼 만한 파라미터 ----
 TILE_SIZE = 15.0           # --grid 가 없을 때 타일 한 변의 목표 [m] (공장 밀도에서 예산에 맞는 크기)
 OVERLAP = 1.0              # 타일 바깥으로 이만큼 더 가져와 재구성 [m]
+OCC_CELL = 0.25            # 적응 분할: 점이 있는 바닥 면적을 잴 칸 크기 [m]
+MIN_TILE_SIDE = 3.0        # 적응 분할: 반으로 갈랐을 때 긴 변이 이보다 짧아지면 더 가르지 않는다 [m]
+MIN_TILE_AREA = 2.0        # 적응 분할: 점이 있는 바닥 면적이 이보다 작은 타일은 만들지 않는다 [m²]
+SPLIT_MAX_DEPTH = 6        # 적응 분할: 반으로 가르는 최대 횟수
 EDGE_PAD = 0.05            # 점이 있는 범위보다 이만큼 더 넓게 타일 바깥 경계를 잡는다 [m]
 VISUAL_MAX = 1_000_000     # 예산: 타일 하나의 보기용 삼각형
 VISUAL_DENSITY = 4400      # 보기용 최소 밀도 [삼각형/m²]: 예산 100만 개 ÷ (공장 밀도에서 알맞은 타일 15 x 15 m).
@@ -69,7 +80,9 @@ JPEG_QUALITY = 90
 TEXTURE_COPY = "texture.jpg"          # 규격상의 이름. 같은 내용의 사본으로만 둔다 (visual.mtl 은 가리키지 않아 Gazebo 는 안 읽는다)
 TEXTURE_FILE = "texture_{tile}.jpg"   # 텍스처 파일 이름. 타일마다 달라야 한다: 이름이 같으면(texture.jpg) Gazebo(ogre2)가
                                       # 모델이 달라도 같은 이름의 텍스처 하나를 모든 타일에 쓴다 (벽에 엉뚱한 색 얼룩, 확인함)
-LEVEL, PREFIX = "1F", "f1_struct"   # tiles.json 의 level, 모델 폴더 이름 앞부분 (<PREFIX>_x0y0)
+LEVEL = "1F"   # --level 기본값: tiles.json 의 level. 모델 폴더 이름은 <층 접두사>_struct_x0y0 (1F 는 f1_struct_x0y0)
+PATCH_COLOR_K = 6          # 보기용 바닥 패치 색: 패치 꼭짓점에서 가장 가까운 바닥 꼭짓점 이만큼의 색을 거리 역수로 섞는다
+VISUAL_RESERVE = 20_000    # 보기용 바닥 패치를 넣을 때 삼각형 예산에서 남겨 두는 몫 (패치와 벽 치마는 예산 밖에 더해지므로)
 SEAM_OK = 0.01             # 이음매: 경계 점이 상대 타일 메시에서 이 이내면 맞닿은 것 [m]
 SEAM_GAP = 0.05            # 이보다 멀면 건너편에 면이 없는 것 (구멍)이라 따로 센다 [m]
 WORLD = "{name}_world"
@@ -137,11 +150,13 @@ README = """{name} 타일 월드 (점군 → 메시 변환, 타일 {n}개)
   - 충돌 OBJ 에는 꼭짓점 법선(vn)이 들어 있다.
 {support}  - 텍스처 파일 이름이 타일마다 다르다 (texture_<타일>.jpg). 모델마다 texture.jpg 로 같으면 Gazebo 가 한 텍스처를 모든 타일에 쓴다.
     visual.mtl 은 texture_<타일>.jpg 를 가리킨다. 같은 내용의 texture.jpg 사본을 폴더마다 함께 두었다 (플랫폼이 이 이름을 찾을 때용).
-  - 층 나누기는 아직 없다 (level 은 전부 {level}).
+  - 이 패키지는 {level} 한 층이다 (tiles.json 의 level). 층별 패키지를 하나로 합치는 도구는 아직 없다.
 {objects}"""
 
 README_OBJECTS = """  - 물체 {n}개는 타일이 아니라 models/<물체>/ 모델로 따로 들어 있고 world.sdf 가 <pose> 와 함께 include 한다 (목록: objects.json).
     물체 모델의 원점은 물체 바닥 중심이고 메시는 그 원점 기준 좌표다. 타일에는 물체 점이 빠져 있다. 모델은 static 이다.
+  - world_structure.sdf 는 같은 타일에서 물체 include 만 뺀 월드(빈 건물)다. 물체 밑 바닥 구멍은 보기용·충돌용 모두 메워져 있다
+    (보기용 색은 가까운 바닥 색을 번지게 한 꾸며낸 색). 열 때는 world.sdf 대신 world_structure.sdf 를 준다.
 """
 
 
@@ -154,13 +169,72 @@ README_NO_SUPPORT = """  - 바닥 받침(floor_support)은 없다. 스캔이 바
 """
 
 
-def make_tiles(P, tile_size, grid):
+def make_tiles(P, tile_size, grid, prefix):
     """점이 있는 바닥 범위를 같은 크기 타일로 나눈다. 경계는 cm 단위로 반올림."""
     lo, hi = P[:, :2].min(axis=0) - EDGE_PAD, P[:, :2].max(axis=0) + EDGE_PAD
     n = np.array(grid) if grid else np.ceil((hi - lo) / tile_size).astype(int)
     xs, ys = (np.round(np.linspace(lo[a], hi[a], n[a] + 1), 2) for a in (0, 1))
-    return [dict(name=f"{PREFIX}_x{i}y{j}", ix=i, iy=j, bounds=[xs[i], ys[j], xs[i + 1], ys[j + 1]])
+    return [dict(name=f"{prefix}_x{i}y{j}", bounds=[xs[i], ys[j], xs[i + 1], ys[j + 1]])
             for j in range(n[1]) for i in range(n[0])]
+
+
+def occupied_cells(P):
+    """점이 하나라도 있는 바닥 칸(OCC_CELL)의 칸 번호 (M, 2). 높이는 따지지 않는다: 벽·천장·물건 밑도 그 자리의 면적으로 센다."""
+    ij = np.floor(P[:, :2] / OCC_CELL).astype(np.int64)
+    return np.unique(ij, axis=0)
+
+
+def occupied_area(cells, bounds):
+    """bounds [x0, y0, x1, y1] 안에 칸 중심이 있는 칸의 면적 [m²]. 경계가 같은 두 타일은 칸을 한 번씩만 나눠 갖는다 (반열린 구간)."""
+    c = (cells + 0.5) * OCC_CELL
+    inside = (c[:, 0] >= bounds[0]) & (c[:, 0] < bounds[2]) & (c[:, 1] >= bounds[1]) & (c[:, 1] < bounds[3])
+    return float(inside.sum()) * OCC_CELL ** 2
+
+
+def split_tiles(tiles, cells, max_area, min_side=MIN_TILE_SIDE, min_area=MIN_TILE_AREA, max_depth=SPLIT_MAX_DEPTH):
+    """타일마다 점이 있는 바닥 면적이 max_area 를 넘으면 긴 변의 가운데에서 반으로 가른다 (등분). 넘지 않을 때까지 되풀이한다.
+    보기용 삼각형 수는 면적에 비례해서(VISUAL_DENSITY) 면적 상한이 곧 삼각형 상한이다. 점이 있는 면적이 min_area 보다 작은 타일은 뺀다
+    (빈 땅에 타일을 만들 수 없다). 가른 타일의 이름은 원래 이름 뒤에 _a(아래쪽·왼쪽), _b(위쪽·오른쪽)를 이어 붙인다 (_ab 는 a 의 b).
+    돌려주는 것: [dict(name, bounds, area)]. 경계 좌표는 cm 로 반올림하고, 갈라진 두 타일은 같은 값을 경계로 쓰므로 겹치지도 비지도 않는다."""
+    out = []
+
+    def visit(base, path, bounds):
+        area = occupied_area(cells, bounds)
+        if area < min_area:
+            return
+        w, h = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        axis = 0 if w >= h else 1
+        if area <= max_area or max(w, h) / 2 < min_side or len(path) >= max_depth:
+            out.append(dict(name=base + ("_" + path if path else ""), bounds=[float(v) for v in bounds], area=area))
+            return
+        mid = round((bounds[axis] + bounds[axis + 2]) / 2, 2)
+        low, high = list(bounds), list(bounds)
+        low[axis + 2], high[axis] = mid, mid
+        visit(base, path + "a", low)
+        visit(base, path + "b", high)
+
+    for t in tiles:
+        visit(t["name"], "", t["bounds"])
+    return out
+
+
+def touching_pairs(tiles, tol=0.001, min_span=0.05):
+    """경계를 맞대고 있는 타일 쌍 (a, b, axis, c, lo, hi): a 의 위쪽(axis 0 이면 x1, 1 이면 y1) 경계가 b 의 아래쪽 경계와 같고(c),
+    그 선 위에서 두 타일이 같이 닿는 구간이 [lo, hi] (min_span 보다 길 때만). 이름이나 격자 번호가 아니라 경계 좌표로 찾으므로
+    격자가 아닌 분할(작은 타일 둘이 큰 타일 하나와 닿는 T자 이음매)도 된다. 플랫폼의 이음매 검사(tiles.json bounds)와 같은 방식이다."""
+    pairs = []
+    for a in tiles:
+        for b in tiles:
+            if a is b:
+                continue
+            for axis in (0, 1):
+                if abs(a["bounds"][2 + axis] - b["bounds"][axis]) > tol:
+                    continue
+                lo = max(a["bounds"][1 - axis], b["bounds"][1 - axis])
+                hi = min(a["bounds"][3 - axis], b["bounds"][3 - axis])
+                if hi - lo > min_span:
+                    pairs.append((a, b, axis, a["bounds"][2 + axis], lo, hi))
+    return pairs
 
 
 def in_bounds(P, b, margin=0.0):
@@ -249,6 +323,36 @@ def tile_floor_patch(collision, P, bounds):
     patch = clip_mesh(patch, bounds)
     patch.vertex_colors = o3d.utility.Vector3dVector(np.zeros((0, 3)))
     merged = o3d.geometry.TriangleMesh(collision)
+    merged += patch
+    return merged, len(patch.triangles), info
+
+
+def color_floor_patch(patch, visual):
+    """바닥 패치 꼭짓점에 보기용 메시의 바닥 색을 입힌다. 가까운 바닥 꼭짓점(높이 FLOOR_BAND 이하) PATCH_COLOR_K 개의 색을 거리 역수로 섞는다.
+    벽이나 물체 색이 묻지 않게 바닥 꼭짓점만 쓴다. 바닥 꼭짓점이 없으면 중간 회색."""
+    V, C = np.asarray(visual.vertices), np.asarray(visual.vertex_colors)
+    floor = np.abs(V[:, 2]) <= m34.FLOOR_BAND
+    out = np.full((len(patch.vertices), 3), 0.5)
+    if floor.sum() >= PATCH_COLOR_K:
+        tree = o3d.geometry.KDTreeFlann(o3d.geometry.PointCloud(o3d.utility.Vector3dVector(V[floor])))
+        Cf = C[floor]
+        for i, q in enumerate(np.asarray(patch.vertices)):
+            _, idx, d2 = tree.search_knn_vector_3d(q, PATCH_COLOR_K)
+            w = 1.0 / (np.sqrt(np.asarray(d2)) + 0.05)
+            out[i] = (Cf[np.asarray(idx)] * w[:, None]).sum(axis=0) / w.sum()
+    patch.vertex_colors = o3d.utility.Vector3dVector(out)
+    return patch
+
+
+def tile_visual_floor_patch(visual, P, bounds):
+    """타일 보기용 메시의 바닥 구멍(물체를 뺀 자리 등)에 바닥 패치를 합친다. (합친 메시, 패치 삼각형 수, 정보)를 돌려준다.
+    구멍은 보기용 메시 자체에서 찾는다 (충돌용은 더 거칠어서 구멍이 다르다. 충돌용 구멍으로 깔면 보기용 바닥과 겹쳐 깜빡인다).
+    색은 가까운 바닥 색을 번지게 한다: 물체 밑의 진짜 바닥 색은 스캔에 없으니 꾸며낸 것이다. 경계에서 잘라 이웃 타일과 맞춘다."""
+    patch, info = m34.floor_patch(visual, P, bounds)
+    if patch is None:
+        return visual, 0, info
+    patch = clip_mesh(color_floor_patch(patch, visual), bounds)
+    merged = o3d.geometry.TriangleMesh(visual)
     merged += patch
     return merged, len(patch.triangles), info
 
@@ -353,24 +457,16 @@ def line_points(mesh, axis, c, lo, hi):
 def seam_report(tiles, meshes):
     """이웃한 타일 쌍마다, 한쪽 경계선 위 점이 상대 타일 메시에서 떨어진 거리. 양쪽 방향을 합친다.
     SEAM_GAP 넘게 먼 점은 상대 쪽에 면이 없는 곳(구멍)이라 이음매 어긋남에서 빼고 따로 센다."""
-    by = {(t["ix"], t["iy"]): t for t in tiles if t["name"] in meshes}
     rows = []
-    for (ix, iy), a in by.items():
-        for (nx, ny, axis) in [(ix + 1, iy, 0), (ix, iy + 1, 1)]:
-            b = by.get((nx, ny))
-            if b is None:
-                continue
-            c = a["bounds"][2 + axis]                       # a 의 위쪽(x1 또는 y1) 경계 = b 의 아래쪽 경계
-            lo = max(a["bounds"][1 - axis], b["bounds"][1 - axis])
-            hi = min(a["bounds"][3 - axis], b["bounds"][3 - axis])
-            for kind in ("visual", "collision"):
-                ma, mb = meshes[a["name"]][kind], meshes[b["name"]][kind]
-                d = np.concatenate([_dist(line_points(m1, axis, c, lo, hi), m2) for m1, m2 in [(ma, mb), (mb, ma)]])
-                near = d[d <= SEAM_GAP]
-                rows.append(dict(pair=f"{a['name']} | {b['name']}", kind=kind, points=len(d),
-                                 touch=float(np.mean(d <= SEAM_OK)), hole=float(np.mean(d > SEAM_GAP)),
-                                 median_mm=float(np.median(near) * 1000) if len(near) else None,
-                                 p95_mm=float(np.percentile(near, 95) * 1000) if len(near) else None))
+    for a, b, axis, c, lo, hi in touching_pairs([t for t in tiles if t["name"] in meshes]):   # 경계 좌표로 이웃을 찾는다 (격자가 아니어도 된다)
+        for kind in ("visual", "collision"):
+            ma, mb = meshes[a["name"]][kind], meshes[b["name"]][kind]
+            d = np.concatenate([_dist(line_points(m1, axis, c, lo, hi), m2) for m1, m2 in [(ma, mb), (mb, ma)]])
+            near = d[d <= SEAM_GAP]
+            rows.append(dict(pair=f"{a['name']} | {b['name']}", kind=kind, points=len(d),
+                             touch=float(np.mean(d <= SEAM_OK)), hole=float(np.mean(d > SEAM_GAP)),
+                             median_mm=float(np.median(near) * 1000) if len(near) else None,
+                             p95_mm=float(np.percentile(near, 95) * 1000) if len(near) else None))
     return rows
 
 
@@ -387,18 +483,27 @@ def main():
     parser.add_argument("name", help="data/ 아래 폴더 이름 (32번까지 마친 것)")
     parser.add_argument("--grid", help="타일 칸 수 가로x세로 (예: 2x2). 없으면 --tile-size 로 계산")
     parser.add_argument("--tile-size", type=float, default=TILE_SIZE, help=f"타일 한 변 목표 [m] (기본 {TILE_SIZE:g})")
+    parser.add_argument("--adaptive", action="store_true",
+                        help="경량판: 점이 있는 바닥 면적이 상한을 넘는 타일만 반으로 가른다 (등분, 되풀이). 삼각형이 격자의 절반쯤이라 메모리·기동이 줄지만 1 m 안팎으로 가까이 보면 거칠다 "
+                             "(office3f 눈 비교). 기본은 격자(--grid, --tile-size)이고 이 옵션이 없으면 예전과 같다. 위에서 정한 칸이 출발점이고, 가른 타일은 이름 뒤에 _a/_b 가 붙는다. "
+                             "보기용 삼각형의 최소 개수도 칸 전체 면적이 아니라 점이 있는 면적에 비례한다. 점이 거의 없는 타일은 만들지 않는다")
+    parser.add_argument("--split-area", type=float,
+                        help="--adaptive 의 면적 상한 [m²] (점이 있는 바닥 칸). 기본: (보기용 예산 - 예약) / VISUAL_DENSITY. 시험에서 작은 방을 가르려고 줄일 때 쓴다")
     parser.add_argument("--overlap", type=float, default=OVERLAP, help=f"재구성할 때 타일 바깥으로 더 가져올 점 [m] (기본 {OVERLAP:g})")
     parser.add_argument("--depth", type=int, help="Poisson depth (기본: 칸 크기가 voxel에 가장 가깝게 자동)")
     parser.add_argument("--gt", help="정답 점 파일 (있으면 타일을 합친 보기용 메시의 정확도·완성도를 33번과 같게 잼)")
     parser.add_argument("--only", help="이 타일만 만든다 (쉼표로 여러 개). 시험용")
+    parser.add_argument("--level", default=LEVEL, help=f"이 스캔의 층 이름 (1F, 2F, B1). tiles.json 의 level 과 모델 이름 접두사가 된다 (기본 {LEVEL})")
     parser.add_argument("--out", help="출력 폴더 (기본: data/<이름>/tiles)")
     parser.add_argument("--visual-total", type=int, help="타일 전체의 보기용 삼각형 목표. 타일 면적에 비례해 나눈다 (예: 단일 파일과 같게 1000000)")
     parser.add_argument("--collision-total", type=int, help="타일 전체의 충돌용 삼각형 상한. 타일 면적에 비례해 나눈다 (예: 100000)")
+    parser.add_argument("--visual-patch", choices=("auto", "on", "off"), default="auto",
+                        help="보기용 메시의 바닥 구멍(물체를 뺀 자리 등)도 메운다. auto: --with-objects 일 때만 (물체를 빼면 그 밑 바닥이 구멍으로 남는다). 색은 가까운 바닥 색을 번지게 한 것이라 꾸며낸 것이다")
     parser.add_argument("--no-floor-patch", action="store_true", help="충돌용 메시의 바닥 구멍 패치를 넣지 않는다 (34번의 floor_patch)")
     parser.add_argument("--no-wall-skirt", action="store_true", help="벽 밑을 바닥까지 내리는 벽 치마를 넣지 않는다 (34번의 wall_skirt)")
     parser.add_argument("--density-quantile", type=float,
                         help=f"Poisson 밀도 trim: 점 밀도 하위 이 비율의 꼭짓점을 자른다 (기본 33번과 같은 {m33.DENSITY_QUANTILE}). "
-                             "--with-objects 로 물체를 빼면 가짜 면이 줄어서 이 비율이 진짜 벽·천장 가장자리를 깎는다 (합성 방에서 구조물 완성도 96.4%, 0.01 이면 99.8%)")
+                             "--with-objects 로 물체를 빼면 가짜 면이 줄어서 이 비율이 진짜 벽·천장 가장자리를 깎는다 (합성 방에서 구조물 완성도 96.4%%, 0.01 이면 99.8%%)")
     parser.add_argument("--with-objects", action="store_true",
                         help="43번이 만든 물체 모델(data/<이름>/objects/)을 월드에 include 하고, 그 물체의 점은 타일에서 뺀다")
     parser.add_argument("--floor-support", action="store_true",
@@ -413,12 +518,21 @@ def main():
     pcd = o3d.io.read_point_cloud(str(folder / "normals.ply"))
     P = np.asarray(pcd.points)
     grid = [int(v) for v in args.grid.lower().split("x")] if args.grid else None
-    tiles = make_tiles(P, args.tile_size, grid)
+    tiles = make_tiles(P, args.tile_size, grid, f"{level_prefix(args.level)}_struct")
+    visual_patch = args.visual_patch == "on" or (args.visual_patch == "auto" and args.with_objects)
     keep, object_rows = np.ones(len(P), bool), []   # keep: 타일 재구성에 쓸 점 (구조물). 물체 모델이 된 덩어리의 점은 뺀다
     if args.with_objects:
-        object_rows = json.loads((folder / "objects" / "objects.json").read_text())["objects"]
+        objects_json = json.loads((folder / "objects" / "objects.json").read_text())
+        object_rows = objects_json["objects"]
+        if objects_json.get("level", LEVEL) != args.level:   # 43번을 다른 층 이름으로 돌렸으면 타일과 물체의 층이 어긋난다
+            parser.error(f"물체 모델은 {objects_json.get('level', LEVEL)} 층으로 만들었는데 타일은 --level {args.level} 이다. 43번도 같은 --level 로 다시 돌릴 것")
         keep = ~np.isin(np.load(folder / "objects.npz")["labels"], [r["id"] for r in object_rows])
         print(f"[물체] 모델 {len(object_rows)}개의 점 {int((~keep).sum()):,}개를 타일에서 뺀다 (구조물 점 {int(keep.sum()):,}개)")
+    if args.adaptive:   # 타일 재구성에 쓸 점(구조물)으로 점이 있는 면적을 재서 가른다
+        max_area = args.split_area or (VISUAL_MAX - (VISUAL_RESERVE if visual_patch else 0)) / VISUAL_DENSITY
+        base = len(tiles)
+        tiles = split_tiles(tiles, occupied_cells(P[keep]), max_area)
+        print(f"[적응 분할] 칸 {base}개 → 타일 {len(tiles)}개 (점이 있는 바닥 면적 상한 {max_area:.0f} m² = 보기용 {int(max_area * VISUAL_DENSITY):,}개 / {VISUAL_DENSITY:,}개 per m²)")
     walls =[] if args.no_wall_skirt else m34.find_walls(P, np.asarray(pcd.normals))     # 벽은 점 전체에서 한 번만 찾는다 (타일에 걸친 벽을 같은 평면으로)
     print(f"[벽] 큰 수직 벽 평면 {len(walls)}장")
     todo = [t for t in tiles if not args.only or t["name"] in args.only.split(",")]
@@ -450,9 +564,10 @@ def main():
         del raw
 
         print(f"\n[줄이기] {'삼각형(자른 뒤)':>16} | 정리한 메시에서 벗어난 거리 평균 / 95% | 바닥 구멍")
-        vis_cap, col_cap = VISUAL_MAX, COLLISION_MAX
-        vis_min = min(VISUAL_MAX, max(m34.VISUAL_MIN, int(VISUAL_DENSITY * (b[2] - b[0]) * (b[3] - b[1]))))
-        why = f"{VISUAL_DENSITY:,}개/m² x 타일 면적"
+        vis_cap, col_cap = VISUAL_MAX - (VISUAL_RESERVE if visual_patch else 0), COLLISION_MAX   # 패치·치마는 예산 밖에 더해지므로 미리 남겨 둔다
+        foot = t["area"] if args.adaptive else (b[2] - b[0]) * (b[3] - b[1])   # 적응 분할이면 점이 있는 바닥 면적 (빈 구석에는 삼각형을 안 쓴다)
+        vis_min = min(VISUAL_MAX, max(m34.VISUAL_MIN, int(VISUAL_DENSITY * foot)))
+        why = f"{VISUAL_DENSITY:,}개/m² x {'점이 있는 바닥' if args.adaptive else '타일'} 면적"
         if args.visual_total:   # 전체 목표를 면적 비례로 나눈 몫이 최소이자 상한
             vis_cap = vis_min = min(VISUAL_MAX, share(args.visual_total, t["name"]))
             why = f"전체 {args.visual_total:,}개 중 면적 몫"
@@ -469,6 +584,12 @@ def main():
             print(f"[바닥 패치] 충돌용 바닥 구멍 {before:.1%} → {m34.floor_hole_ratio(collision, P_floor):.1%}, "
                   f"바닥 점이 없는 자리(물체 밑 등) {info['unseen'] * m34.FLOOR_CELL ** 2:.1f} ㎡ 메움 "
                   f"(삼각형 +{n_patch:,}개 → {len(collision.triangles):,}개). 보기용에는 넣지 않는다")
+        if visual_patch:   # 보기용도 같은 방식으로: 구멍은 보기용 메시에서 다시 찾는다
+            before = m34.floor_hole_ratio(visual, P_floor)
+            visual, n_vpatch, vinfo = tile_visual_floor_patch(visual, P, b)
+            print(f"[보기용 바닥 패치] 보기용 바닥 구멍 {before:.1%} → {m34.floor_hole_ratio(visual, P_floor):.1%}, "
+                  f"바닥 점이 없는 자리(물체 밑 등) {vinfo['unseen'] * m34.FLOOR_CELL ** 2:.1f} ㎡ 메움 (삼각형 +{n_vpatch:,}개 → {len(visual.triangles):,}개). "
+                  f"색은 가까운 바닥 색을 번지게 한 것 (꾸며낸 색)")
         if walls:   # 벽 밑이 떠 있는 곳을 바닥까지: 충돌용과 보기용 둘 다 (라이다는 보기용을 본다)
             collision, visual, n_skirt, winfo = tile_wall_skirt(collision, visual, walls, b)
             print(f"[벽 치마] 바닥에서 떠 있는 열 {winfo['columns']}개 (폭 {winfo['length']:.1f} m)를 바닥까지 채움, "
@@ -514,6 +635,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     includes = "".join(f'    <include>\n      <uri>model://{t["name"]}</uri>\n      <name>{t["name"]}</name>\n    </include>\n'
                        for t in todo)
+    tile_includes = includes   # 물체를 뺀 월드(world_structure.sdf)용
     for r in object_rows:   # 물체 모델: 폴더를 복사하고 원점을 놓을 자리(pose)와 함께 include
         shutil.copytree(folder / "objects" / "models" / r["name"], out / "models" / r["name"], dirs_exist_ok=True)
         includes += (f'    <include>\n      <uri>model://{r["name"]}</uri>\n      <name>{r["name"]}</name>\n'
@@ -522,16 +644,21 @@ def main():
         shutil.copyfile(folder / "objects" / "objects.json", out / "objects.json")
     (out / "world.sdf").write_text(WORLD_SDF.format(world=WORLD.format(name=args.name.replace("/", "_")),
                                                     plugins=PLUGINS, includes=includes))
-    lines = ",\n".join("    " + json.dumps(dict(model=t["name"], level=LEVEL, bounds=[float(v) for v in t["bounds"]]))
+    structure_sdf = out / "world_structure.sdf"
+    if object_rows:   # 같은 타일에서 물체 include 만 뺀 월드: 빈 건물. 물체를 다른 배치로 얹을 때 바탕이 된다
+        structure_sdf.write_text(WORLD_SDF.format(world=WORLD.format(name=args.name.replace("/", "_")), plugins=PLUGINS, includes=tile_includes))
+    else:
+        structure_sdf.unlink(missing_ok=True)   # 예전 실행의 것이 남아 있으면 물체가 없는 패키지와 어긋난다
+    lines = ",\n".join("    " + json.dumps(dict(model=t["name"], level=args.level, bounds=[float(v) for v in t["bounds"]]))
                        for t in todo)  # 타일 하나가 한 줄
     (out / "tiles.json").write_text('{\n  "schema": "world_tiles/v1",\n  "tiles": [\n' + lines + "\n  ]\n}\n")
-    (out / "README.txt").write_text(README.format(name=args.name, n=len(todo), level=LEVEL,
+    (out / "README.txt").write_text(README.format(name=args.name, n=len(todo), level=args.level,
                                                   support=README_SUPPORT if args.floor_support else README_NO_SUPPORT,
                                                   objects=README_OBJECTS.format(n=len(object_rows)) if object_rows else ""))
     vis_sum = sum(t["visual_triangles"] for t in report["tiles"])
     col_sum = sum(t["collision_triangles"] for t in report["tiles"])
     print(f"\n[월드] 타일 {len(todo)}개: 보기용 삼각형 합 {vis_sum:,}개 (예산 3,000만), 충돌용 합 {col_sum:,}개 → {out}/")
-    print(f"  world.sdf, tiles.json, models/ ({time.time() - t_all:.0f}초)")
+    print(f"  world.sdf, {'world_structure.sdf, ' if object_rows else ''}tiles.json, models/ ({time.time() - t_all:.0f}초)")
     report["totals"] = dict(visual_triangles=vis_sum, collision_triangles=col_sum)
     if object_rows:
         obj_vis, obj_col = (sum(r[k] for r in object_rows) for k in ("visual_triangles", "collision_triangles"))

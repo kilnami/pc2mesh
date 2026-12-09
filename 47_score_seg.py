@@ -11,7 +11,10 @@
   정답: S3DIS 는 천장·바닥·벽(구조물)과 table·chair·sofa·bookcase(물체 인스턴스). 합성 방은 방 껍데기(바닥·벽·천장)와 정답 물체 9개.
   * IoU 는 점 단위다: |예측 ∩ 정답| / |예측 ∪ 정답|.
   * 정답을 모르는 점(void)은 양쪽에서 뺀다. S3DIS 의 beam·column·window·door·board·clutter, 정답이 없는 점, 점이 MIN_UNIT_POINTS 보다
-    적은 정답 단위가 void 다 (42번 채점과 같은 기준). void 가 절반 넘는 예측 덩어리는 틀린 예측(FP)으로 세지 않는다.
+    적은 정답 단위가 void 다. void 가 절반 넘는 예측 덩어리는 틀린 예측(FP)으로 세지 않는다.
+    단, 바닥에 선 clutter(인스턴스의 밑이 바닥에서 CLUTTER_STANDING 이내)는 물체로 센다 (냉장고, 상자 더미처럼 로봇이 부딪히는 것).
+    천장 근처(조명·덕트)와 책상 위 물건은 그대로 void 다. 5개 방 기준 clutter 169개 중 바닥에 선 것이 64개(38%)다.
+    이 점은 42번 채점(--score-s3dis)과 다르다: 42번은 clutter 전체가 void 다. --clutter none 이면 이 파일도 예전처럼 센다.
   * 정답 단위는 두 가지로 센다. 인스턴스 하나씩(붙어 있는 의자와 책상도 따로), 맞닿은 가구를 묶은 것('닿아 있으면 한 물체').
     두 점수의 차이가 거리만으로는 못 가르는 부분이다 (42번 docstring 참고).
 
@@ -50,6 +53,7 @@ AP_IOUS = (0.25, 0.5)                          # 점수로 따로 내는 IoU 기
 AP_RANGE = tuple(round(float(t), 2) for t in np.arange(0.5, 0.951, 0.05))  # AP 평균에 쓰는 IoU 기준
 PQ_IOU = 0.5                                   # PQ 에서 맞는 짝의 IoU 기준 (이것보다 커야 한다)
 VOID_FP = 0.5                                  # 예측 덩어리의 점이 이 비율을 넘게 void 면 틀린 예측으로 세지 않는다
+CLUTTER_STANDING = 0.15                        # S3DIS clutter 인스턴스의 밑이 바닥(바닥 점 높이의 5% 분위)에서 이 안이면 바닥에 선 물체 [m]
 STUFF = {"floor": m42.FLOOR, "wall": m42.WALL, "ceiling": m42.ROOF}   # 정답 구조물 클래스 → 42번 라벨
 
 
@@ -201,11 +205,28 @@ def synth_gt(P, name):
     return dict(stuff=stuff, inst=unit, void=void, names=names)
 
 
-def s3dis_gt(P, name, mode):
-    """S3DIS 정답. mode: 'instance' 가구 하나씩, 'contact' 맞닿은 가구를 묶은 단위. 물체·구조물이 아닌 점(보·기둥·창·문·칠판·잡동사니, 정답 없음)은 void."""
+def standing_clutter(P, cn, inst):
+    """바닥에 선 clutter 인스턴스의 점. 밑이 바닥에서 CLUTTER_STANDING 안이면 바닥에 선 것이다 (바닥 높이 = 바닥 점 z 의 5% 분위)."""
+    mask = np.zeros(len(P), dtype=bool)
+    floor = cn == "floor"
+    if not floor.any():
+        return mask
+    floor_z = np.percentile(P[floor, 2], 5)
+    for k in np.unique(inst[cn == "clutter"]):
+        m = inst == k
+        if P[m, 2].min() - floor_z < CLUTTER_STANDING:
+            mask |= m
+    return mask
+
+
+def s3dis_gt(P, name, mode, clutter="floor"):
+    """S3DIS 정답. mode: 'instance' 가구 하나씩, 'contact' 맞닿은 가구를 묶은 단위. 물체·구조물이 아닌 점(보·기둥·창·문·칠판·잡동사니, 정답 없음)은 void.
+    clutter: 'floor' 면 바닥에 선 clutter 를 물체로 센다 (standing_clutter), 'none' 이면 clutter 전체가 void."""
     cls_names, inst_names, cls, inst = m42.s3dis_labels(P, name)
     cn = np.array(cls_names + ["(정답 없음)"])[cls]
     obj = np.isin(cn, m42.S3DIS_OBJECTS)
+    if clutter == "floor":
+        obj |= standing_clutter(P, cn, inst)
     stuff = {k: cn == k for k in STUFF}
     void = ~(obj | np.isin(cn, m42.S3DIS_BASE))
     unit = np.full(len(P), -1)
@@ -235,6 +256,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("names", nargs="+", help="data/<이름>/normals.ply 를 읽는다 (이름이 s3dis 로 시작하면 S3DIS, synth 로 시작하면 합성 방)")
     parser.add_argument("--gap", type=float, default=m42.OBJ_GAP, help=f"42번 --gap (기본 {m42.OBJ_GAP})")
+    parser.add_argument("--clutter", choices=("floor", "none"), default="floor",
+                        help="S3DIS clutter: floor = 바닥에 선 것만 물체로 센다 (기본), none = 전체를 void 로 뺀다 (예전 방식)")
     args = parser.parse_args()
 
     rows = {}                                  # 제목 → 결과
@@ -243,13 +266,13 @@ def main():
         P, N = np.asarray(pcd.points), np.asarray(pcd.normals)
         labels, objects, _ = m42.find_objects(P, N, args.gap)
         gts = {"합성 방 정답": synth_gt(P, name)} if name.startswith("synth") else {
-            "인스턴스 하나씩": s3dis_gt(P, name, "instance"), "맞닿은 묶음": s3dis_gt(P, name, "contact")}
+            "인스턴스 하나씩": s3dis_gt(P, name, "instance", args.clutter), "맞닿은 묶음": s3dis_gt(P, name, "contact", args.clutter)}
         out = {}
         for mode, gt in gts.items():
             out[mode] = evaluate(labels, gt)
             print_report(f"{name} | 정답 단위 = {mode}", out[mode])
             rows.setdefault(mode, []).append(out[mode])
-        (DATA_DIR / name / "score_seg.json").write_text(json.dumps(dict(gap=args.gap, results=out), indent=1, default=float))
+        (DATA_DIR / name / "score_seg.json").write_text(json.dumps(dict(gap=args.gap, clutter=args.clutter, results=out), indent=1, default=float))
         print(f"저장: {DATA_DIR / name / 'score_seg.json'}")
 
     if len(args.names) > 1:
