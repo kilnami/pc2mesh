@@ -1,0 +1,42 @@
+[
+  {
+    "voxel": 0.04,
+    "seed": 0.1,
+    "concavity": 10,
+    "smoothness": 0.1,
+    "color_weight": 0,
+    "min_merge": 3
+  },
+  {
+    "voxel": 0.04,
+    "seed": 0.1,
+    "concavity": 30,
+    "smoothness": 0.1,
+    "color_weight": 0,
+    "min_merge": 0
+  },
+  {
+    "voxel": 0.04,
+    "seed": 0.1,
+    "concavity": 10,
+    "smoothness": 1,
+    "color_weight": 0,
+    "min_merge": 0
+  },
+  {
+    "voxel": 0.04,
+    "seed": 0.1,
+    "concavity": 30,
+    "smoothness": 1,
+    "color_weight": 0,
+    "min_merge": 3
+  },
+  {
+    "voxel": 0.04,
+    "seed": 0.1,
+    "concavity": 30,
+    "smoothness": 1,
+    "color_weight": 0.2,
+    "min_merge": 3
+  }
+]

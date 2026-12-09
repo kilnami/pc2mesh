@@ -38,6 +38,8 @@
 | | `47_score_seg.py` | 42번이 나눈 결과를 AP25·AP50·PQ(Panoptic Quality)로 채점한다. 합성 방과 S3DIS 방의 정답을 쓰고, 인스턴스 하나씩과 맞닿은 묶음 두 가지 단위로 센다. 예측에 신뢰도가 없어서 AP 는 정밀도 x 재현율이다 |
 | | `48_s3dis_gap_sweep.py` | 이미 살펴본 S3DIS 5개 방에서 DBSCAN 거리 4·6·8·10·12cm를 비교한다. 입력·마스크·67개 평가 단위를 고정한 탐색 실험이며 기본 설정은 바꾸지 않는다. 결과는 `data/s3dis_gap_sweep/`에 저장한다 |
 | | `49_mask3d_compare.py` | 별도 Docker 환경의 Mask3D 예측을 동일한 점 순서와 recall/purity 기준으로 채점한다. 실행 환경은 `deploy/mask3d/README.md`, 최종 2cm 결과는 `data/mask3d/voxel_002_final/`을 참고한다 |
+| | `50_lccp_sweep.py` | 같은 구조물 제거 뒤 PCL Supervoxel+LCCP를 비교한다. 법선·위치 기반 6개 기본 조건과 추가 조건을 평가한다 |
+| | `51_lccp_fallback.py` | Mask3D 미배정 영역을 LCCP로 보완하고 통과 수·예측 정밀도·FP·물체 PQ를 함께 평가한다. 실행법은 `deploy/lccp/README.md` |
 | 공통 | `loaders.py`, `common.py`, `view.py` | 파일 불러오기, 공통 함수, 3D 뷰어 |
 
 ## 준비
