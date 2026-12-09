@@ -25,11 +25,13 @@ import os
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import numpy as np
 import open3d as o3d
 
 from common import DATA_DIR
+from world_mesh import load_world_mesh
 
 m35 = importlib.import_module("35_check_pybullet")  # 공 위치, 판정, 높이 계산
 m36 = importlib.import_module("36_check_gazebo")    # ign 호출, 카메라 메시지, 공 SDF
@@ -172,6 +174,8 @@ def main():
     parser.add_argument("name", help="data/ 아래 폴더 이름 (38번까지 마친 것)")
     parser.add_argument("--engine", choices=list(m36.ENGINES), default="dartsim")
     parser.add_argument("--no-compare", action="store_true", help="메시 하나짜리와 비교하지 않음")
+    parser.add_argument("--package", type=Path, help="검사할 월드 패키지 (기본: data/<이름>/tiles)")
+    parser.add_argument("--out", type=Path, help="검사 결과 폴더 (기본: data/<이름>/tiles_check)")
     parser.add_argument("--repeat", type=int, default=2, help="기동 시간을 몇 번 재서 가장 짧은 값을 쓸지 (디스크 캐시 영향)")
     parser.add_argument("--eye", help="전체 사진 카메라 위치 x,y,z [m]")
     parser.add_argument("--target", help="전체 사진 카메라가 바라보는 점 x,y,z [m]")
@@ -179,8 +183,8 @@ def main():
     eye, target = m35.parse_xyz(args.eye, EYE), m35.parse_xyz(args.target, TARGET)
 
     folder = DATA_DIR / args.name
-    pkg, single = folder / "tiles", folder / "export"
-    out = folder / "tiles_check"
+    pkg, single = args.package or folder / "tiles", folder / "export"
+    out = args.out or folder / "tiles_check"
     out.mkdir(exist_ok=True)
     tiles = json.loads((pkg / "tiles.json").read_text())["tiles"]
     world_text = (pkg / "world.sdf").read_text()
@@ -218,9 +222,7 @@ def main():
               f"카메라 첫 장면 " + ", ".join(f"{r[1]:.1f}" for r in runs) + " s)")
 
     # 3) 공 떨어뜨리기: 타일 충돌 메시를 합친 것으로 위치와 판정을 정한다
-    merged = o3d.geometry.TriangleMesh()
-    for t in tiles:
-        merged += o3d.io.read_triangle_mesh(str(models / t["model"] / "collision.obj"))
+    merged = load_world_mesh(pkg, "collision")
     rand_xyz = m35.drop_positions(merged)
     x_lo, x_hi = min(t["bounds"][0] for t in tiles), max(t["bounds"][2] for t in tiles)
     y_lo, y_hi = min(t["bounds"][1] for t in tiles), max(t["bounds"][3] for t in tiles)
@@ -242,6 +244,11 @@ def main():
     poses, frames, secs = drop_test(check, world_name, models, args.engine, list(cams), "run")
     print(f"[실행: 타일 월드] 엔진 {args.engine}, 시뮬레이션 {m35.SIM_SECONDS:.0f}초를 {secs:.1f}초에 (서버 시작 포함)")
     pos = ball_positions(poses, len(xyz))
+    # Retain exact probes so a fall can be distinguished from rolling beyond
+    # the scan boundary; stdout aggregate counts alone cannot establish this.
+    (out / "drop_probes.json").write_text(json.dumps(dict(
+        package=str(pkg.resolve()), random_count=nr, initial=xyz.tolist(), final=pos.tolist(),
+        simulation_seconds=m35.SIM_SECONDS, elapsed_seconds=secs), indent=2))
     print("  무작위 공:")
     m35.report_balls(merged, pos[:nr])
     print("  타일 경계선 위 공:")

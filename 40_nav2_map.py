@@ -25,6 +25,7 @@ import numpy as np
 import open3d as o3d
 
 from common import DATA_DIR
+from world_mesh import load_world_mesh, tile_metadata
 
 # ---- 바꿔볼 만한 파라미터 ----
 RES = 0.05                 # 한 칸 크기 [m]
@@ -39,15 +40,9 @@ OCC, FREE, UNKNOWN = 0, 254, 205   # pgm 값 (nav2 trinary: 검정 막힘, 흰�
 
 
 def load_tiles(pkg):
-    """모든 타일의 보기용 메시를 하나로 합쳐 (정점, 삼각형) 배열로 돌려준다."""
-    tiles = json.loads((pkg / "tiles.json").read_text())["tiles"]
-    verts, tris, n = [], [], 0
-    for t in tiles:
-        m = o3d.io.read_triangle_mesh(str(pkg / "models" / t["model"] / "visual.obj"))
-        verts.append(np.asarray(m.vertices))
-        tris.append(np.asarray(m.triangles) + n)
-        n += len(m.vertices)
-    return np.vstack(verts), np.vstack(tris), tiles
+    """월드의 타일·물체·배치 자세를 모두 반영한 보기용 메시."""
+    mesh = load_world_mesh(pkg, "visual")
+    return np.asarray(mesh.vertices), np.asarray(mesh.triangles), tile_metadata(pkg)
 
 
 def surface_points(V, T, band, step):
@@ -148,18 +143,24 @@ def main():
     parser.add_argument("name", help="data/ 아래 폴더 이름 (38번까지 마친 것)")
     parser.add_argument("--loc-band", help=f"위치 추정용 높이 구간 'lo,hi' [m] (기본 {LOC_BAND[0]:g},{LOC_BAND[1]:g})")
     parser.add_argument("--out", help="출력 폴더 (기본: data/<이름>/nav2)")
+    parser.add_argument("--package", type=Path, help="읽을 월드 패키지 (기본: data/<이름>/tiles)")
     parser.add_argument("--obs-band", help=f"장애물용 높이 구간 'lo,hi' [m] (기본 {OBS_BAND[0]:g},{OBS_BAND[1]:g})")
     args = parser.parse_args()
     loc_band, obs_band = parse_band(args.loc_band, LOC_BAND), parse_band(args.obs_band, OBS_BAND)
     o3d.utility.random.seed(0)   # 면 위 점 찍기가 무작위라서, 같은 입력이면 같은 지도가 나오게 고정
 
     folder = DATA_DIR / args.name
-    V, T, tiles = load_tiles(folder / "tiles")
+    pkg = args.package or folder / "tiles"
+    V, T, tiles = load_tiles(pkg)
+    collision = load_world_mesh(pkg, "collision")
+    CV, CT = np.asarray(collision.vertices), np.asarray(collision.triangles)
     print(f"[읽기] 타일 {len(tiles)}개, 정점 {len(V):,}개, 삼각형 {len(T):,}개")
 
     # 지도 범위: 타일 경계 + 여백, 원점은 칸에 맞게 내림. 원점 yaw = 0
-    x0, y0 = min(t["bounds"][0] for t in tiles) - MARGIN, min(t["bounds"][1] for t in tiles) - MARGIN
-    x1, y1 = max(t["bounds"][2] for t in tiles) + MARGIN, max(t["bounds"][3] for t in tiles) + MARGIN
+    lo = np.minimum(V.min(axis=0), CV.min(axis=0))
+    hi = np.maximum(V.max(axis=0), CV.max(axis=0))
+    x0, y0 = lo[:2] - MARGIN
+    x1, y1 = hi[:2] + MARGIN
     origin = (np.floor(x0 / RES) * RES, np.floor(y0 / RES) * RES)
     shape = (int(np.ceil((y1 - origin[1]) / RES)), int(np.ceil((x1 - origin[0]) / RES)))   # (행, 열)
     print(f"[범위] {shape[1]} x {shape[0]} 칸 ({shape[1] * RES:.1f} x {shape[0] * RES:.1f} m), 원점 ({origin[0]:.2f}, {origin[1]:.2f})")
@@ -174,7 +175,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     maps = {}
     for tag, band in (("loc", loc_band), ("obs", obs_band)):
-        img = make_map(V, T, band, known, origin, shape)
+        # Localization follows rendered surfaces; obstacles follow physics.
+        vertices, triangles = (V, T) if tag == "loc" else (CV, CT)
+        img = make_map(vertices, triangles, band, known, origin, shape)
         if tag == "obs":
             img = solidify(img, known)
         write_map(out, f"{args.name}_{tag}", img, origin)
