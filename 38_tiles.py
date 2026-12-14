@@ -178,14 +178,16 @@ def floor_level(P):
     return round(float(np.percentile(z, FLOOR_PCT)), 3) if len(z) else 0.0
 
 
-def poisson_trim(pcd, voxel, depth=None, quantile=None):
+def poisson_trim(pcd, voxel, depth=None, quantile=None, n_threads=-1):
     """Poisson 재구성 + 밀도 trim (33번과 같은 방법). depth는 이 점 묶음에서 칸 크기(= 묶음 크기 x 1.1 / 2^depth)가
     voxel에 가장 가깝게 정한다. 31번은 '칸이 voxel 이하'가 되게 올려 잡지만, 작은 점 묶음(타일)에서 voxel보다 촘촘한
     칸을 쓰면 점이 닿지 않는 칸에서 꼭짓점 색이 어두워졌다 (공장 타일 하나에서 색 밝기 중앙값: 점 0.366,
-    칸 1.1 cm → 0.303, 칸 2.1 cm → 0.380)."""
+    칸 1.1 cm → 0.303, 칸 2.1 cm → 0.380).
+    n_threads: Poisson 스레드 수 (-1이면 CPU 수). 여럿이면 결과가 실행마다 조금씩 다르고, 작은 점 묶음 (43번 물체)에서는
+    open3d 0.20이 가끔 죽는다. 타일은 스레드 하나면 약 3배 느려서 (15 m 칸 19초 → 61초) 기본값은 그대로 둔다."""
     extent = pcd.get_axis_aligned_bounding_box().get_extent().max()
     depth = depth or int(np.round(np.log2(extent * 1.1 / voxel)))
-    mesh, density = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=depth)
+    mesh, density = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=depth, n_threads=n_threads)
     density = np.asarray(density)
     quantile = m33.DENSITY_QUANTILE if quantile is None else quantile
     mesh.remove_vertices_by_mask(density < np.quantile(density, quantile))

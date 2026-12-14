@@ -71,6 +71,8 @@ COLLISION_MAX = 30_000       # 충돌용 삼각형 상한
 COLLISION_LADDER = (10_000, 3_000, 1_000, 300, 100)   # 충돌용으로 줄여 볼 삼각형 수
 COLLISION_TOL = 0.01         # 충돌용: 정리한 메시에서 벗어난 거리 95% 가 이 이하 [m]
 N_SAMPLES = 20_000           # 벗어난 거리를 잴 때 메시 위에서 뽑을 점 수
+POISSON_THREADS = 1          # 물체 Poisson은 스레드 하나로. 여럿이면 open3d 0.20이 일꾼 스레드에서 가끔 죽는다
+                             # (GPU_PC office3f 물체 75개: 10번 중 1번 SIGSEGV → 스레드 하나로 20번 모두 성공, 21초로 같고 결과도 매번 같다)
 TEXTURE_PX = 1024            # 물체 텍스처 한 변 목표 [px] (삼각형이 적으면 더 작아진다)
 OK_DIST = 0.03               # 채점: 정답 표면에서 이 안이면 맞는 표면 [m] (33번과 같음)
 CONFIG = m34.MODEL_CONFIG.replace("scene.sdf", "model.sdf").replace("34_export.py", "43_object_models.py")
@@ -104,7 +106,7 @@ def pick_collision(mesh):
 
 def build_model(pcd, voxel, standing):
     """점 묶음 하나로 (보기용, 충돌용, 정리한 메시, 보고) 를 월드 좌표로 만든다. 메시가 비면 None."""
-    raw, depth, _ = m38.poisson_trim(pcd, voxel)
+    raw, depth, _ = m38.poisson_trim(pcd, voxel, n_threads=POISSON_THREADS)
     mesh, _ = m34.clean(raw, np.asarray(pcd.points), voxel, min_piece=MIN_PIECE)
     if len(mesh.triangles) == 0:
         return None
