@@ -247,8 +247,12 @@ def visible_viewpoints_gpu(pcd, V):
         src, dst = Path(tmp) / "in.npz", Path(tmp) / "out.npz"
         np.savez(src, P=np.asarray(pcd.points), N=np.asarray(pcd.normals), V=V, OCC_CELL=OCC_CELL, OWN_SURFACE=OWN_SURFACE,
                  LOS_CANDIDATES=LOS_CANDIDATES, LOS_SAMPLES=LOS_SAMPLES)
-        r = subprocess.run([py, str(Path(__file__).with_name("32b_visibility_gpu.py")), str(src), str(dst)],
-                           capture_output=True, text=True)
+        try:
+            r = subprocess.run([py, str(Path(__file__).with_name("32b_visibility_gpu.py")), str(src), str(dst)],
+                               capture_output=True, text=True)
+        except OSError as e:  # 파이썬 경로가 틀렸다 (없는 파일, 실행 권한 없음). 변환은 CPU로 계속한다
+            print(f"  GPU 보이는 센서 찾기 실패 ({type(e).__name__}), CPU로 한다: {e}")
+            return None
         if r.returncode != 0:
             print(f"  GPU 보이는 센서 찾기 실패 ({r.returncode}), CPU로 한다: {(r.stderr or r.stdout).strip()[-200:]}")
             return None
