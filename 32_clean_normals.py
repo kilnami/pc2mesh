@@ -63,7 +63,12 @@
 import argparse
 import colorsys
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import time
+from pathlib import Path
 
 import numpy as np
 import open3d as o3d
@@ -89,6 +94,7 @@ OCC_CELL = 0.05         # 가림 판정용 점유 격자 크기 [m]
 OWN_SURFACE = 0.2       # 점에서 이 거리 안에서는 점 자신이 놓인 면에 걸리는 것을 막힘으로 치지 않는다 [m]
 LOS_CANDIDATES = 8      # 가까운 순서로 시선이 막히지 않았는지 확인해 볼 센서 수
 LOS_SAMPLES = 48        # 점과 센서 사이 선분에서 검사할 위치 수
+GPU_PYTHON_ENV = "PC2MESH_GPU_PYTHON"  # torch (CUDA)가 있는 파이썬. 있으면 보이는 센서 찾기를 GPU로 (32b_visibility_gpu.py). 없거나 실패하면 CPU
 LINE_SAMPLE = 300       # --view choice: 고른 센서까지 선을 그어 볼 점 개수
 
 
@@ -232,6 +238,25 @@ def visible_viewpoints(pcd, V, chunk=20_000):
     return out, seen
 
 
+def visible_viewpoints_gpu(pcd, V):
+    """visible_viewpoints와 같은 결과를 GPU로. PC2MESH_GPU_PYTHON이 없거나 GPU 쪽이 실패하면 None (부른 쪽이 CPU로 한다)."""
+    py = os.environ.get(GPU_PYTHON_ENV, "").strip()
+    if not py:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = Path(tmp) / "in.npz", Path(tmp) / "out.npz"
+        np.savez(src, P=np.asarray(pcd.points), N=np.asarray(pcd.normals), V=V, OCC_CELL=OCC_CELL, OWN_SURFACE=OWN_SURFACE,
+                 LOS_CANDIDATES=LOS_CANDIDATES, LOS_SAMPLES=LOS_SAMPLES)
+        r = subprocess.run([py, str(Path(__file__).with_name("32b_visibility_gpu.py")), str(src), str(dst)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"  GPU 보이는 센서 찾기 실패 ({r.returncode}), CPU로 한다: {(r.stderr or r.stdout).strip()[-200:]}")
+            return None
+        print(r.stdout.rstrip())
+        z = np.load(dst)
+        return z["index"], z["seen"]
+
+
 def orient_toward(pcd, targets):
     """점마다 정해진 시점(targets[i]) 쪽을 향하도록 법선을 뒤집는다."""
     p, n = np.asarray(pcd.points), np.asarray(pcd.normals).copy()
@@ -334,7 +359,8 @@ def main():
     vs = virtual_sensors(clean, hull, heights)
     t0 = time.time()
     virt = o3d.geometry.PointCloud(clean)
-    choice, seen = visible_viewpoints(clean, vs)  # 점마다 '어디서 보였을까'의 추측 (센서 번호)
+    found = visible_viewpoints_gpu(clean, vs)  # GPU가 없으면 None
+    choice, seen = found if found is not None else visible_viewpoints(clean, vs)  # 점마다 '어디서 보였을까'의 추측 (센서 번호)
     orient_toward(virt, vs[choice])
     n_tan, n_virt = np.asarray(tan.normals), np.asarray(virt.normals)
     disagree = np.einsum("ij,ij->i", n_tan, n_virt) < 0

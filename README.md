@@ -22,7 +22,7 @@
 | | `24_reconstruct.py` | Poisson(raw, trim)과 Ball Pivoting을 정답 메시와 비교한다 |
 | 3 실제 데이터 | `30_register.py` | 여러 시점의 스캔 파일을 하나의 좌표계로 정합해서 합친다 (FPFH + RANSAC, GICP, 포즈 그래프). 겹침·오차 기준과 이중벽 검사에 못 미치면 합치지 않고 멈춘다. 스캔 위치(E57 자세 또는 `--origin-is-sensor`)도 저장해 32번이 센서 기준으로 법선 부호를 정하게 한다 |
 | | `31_prepare.py` | 불러오기, 다운샘플, 법선 반경·Poisson depth·부호 방식 추천(`inspect.json`) |
-| | `32_clean_normals.py` | 방 밖 자르기, 이상치 제거, 가상 센서·혼합 법선 부호, 정답 없는 부호 검증 |
+| | `32_clean_normals.py` | 방 밖 자르기, 이상치 제거, 가상 센서·혼합 법선 부호, 정답 없는 부호 검증. 점마다 '보이는 센서 찾기'는 환경변수 `PC2MESH_GPU_PYTHON`(torch CUDA가 있는 파이썬 경로)을 주면 `32b_visibility_gpu.py`로 GPU에서 돌리고, 비워 두거나 GPU 쪽이 실패하면 CPU로 한다 (CPU판과 같은 식을 float64로 계산) |
 | | `33_reconstruct_eval.py` | 재구성 결과를 더 좋은 스캐너의 정답 점과 비교한다 (정확도, 완성도, F) |
 | | `46_next_views.py` | 구멍(Poisson이 지어낸 면) 중 기존 스캐너에서 안 보이는 것을 가림 구멍으로 보고, 어디서 한 번 더 찍으면 가장 많이 메워지는지 위치를 추천한다 (`next_views.json`, `next_views.png`) |
 | | `37_score_normals.py` | 법선 부호를 정답 법선으로 채점한다 |
