@@ -53,7 +53,7 @@ python -m pc2mesh check --config <설정.json>
 | `prepare` | `voxel` `up` `scale` |
 | `normals` | `sensor_height` `radius` `scene` `final` |
 | `segment` | `cam_spacing` `max_views` `cam_height` `min_views` `min_coverage` (SAM 3), `gap` (기하 방식) |
-| `objects` | `enabled` `method` (`sam3`, `geometry`) `min_points` |
+| `objects` | `enabled` `method` (`sam3`, `geometry`) `min_points` `reflection` |
 | `tiles` | `tile_size` `grid` `overlap` `depth` `density_quantile` `floor_patch` `wall_skirt` `floor_support` `texture_px` `texture_color` (`vertex`, `scan`) `visual_total` `collision_total` |
 | `world` | `gazebo` (`fortress`, `harmonic`) |
 | `validation` | `budget` (`warn`, `error`). 예산을 넘은 묶음을 경고로 둘지 실패로 할지 |
@@ -64,6 +64,8 @@ python -m pc2mesh check --config <설정.json>
 `tiles.density_quantile` 을 비우면 물체를 뺄 때 0.01, 아니면 0.05 다. `result.json` 의 `config` 에는 정해진 값이 남는다. `objects.method` 가 `sam3` 이면 `gpu.python` 이 있어야 한다.
 
 `tiles.texture_color` 가 `scan` 이면 꼭짓점 색 대신 원본 점의 색을 텍스처에 칠하고 보기용 삼각형을 줄인다 (타일과 물체 둘 다). 31번이 촘촘한 색 점군을 작업 폴더에 하나 더 저장한다.
+
+`objects.reflection` 을 켜면 따로 뺀 물체가 은은하게 반사한다. 종류별 거칠기와, 스캔 색으로 만든 환경맵 한 장을 물체 모델마다 넣는다. `objects.enabled` 와 `world.gazebo` `harmonic` 이 있어야 하고, 색이 없는 점군에는 쓸 수 없다. 그림 한 장을 모든 물체가 같이 쓰므로 그늘에서도 조금 빛나고, 움직이는 사람과 로봇은 비치지 않는다. 책상류와 화분은 무광으로 둔다 (윗면에 얼룩이 생기고 잎이 뿌옇게 뜬다). 메시와 충돌은 그대로다.
 
 `run.tile_workers` 는 38번의 `--tile-workers` 로 간다. 상한이 없으니 남은 메모리에 맞춘다: 15 m 타일 4개인 사무실 스캔에서 타일 하나가 최대 약 3.8 GB 를 썼다.
 

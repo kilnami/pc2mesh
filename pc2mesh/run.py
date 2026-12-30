@@ -399,6 +399,8 @@ def stage_prepare(r):
         # 42_objects_sam3.py 가 같은 까닭으로 멈춘다. 법선 단계 (몇 분)를 돌기 전에 여기서 알린다
         raise StageError("prepare", "prepare.no_colors", "색이 없는 점군은 objects.method sam3 으로 물체를 나눌 수 없다 "
                          "(objects.enabled 를 끄거나 method 를 geometry 로 한다)", metrics)
+    if r.cfg["objects"]["reflection"] and info.get("has_colors") is False:
+        raise StageError("prepare", "prepare.no_colors", "색이 없는 점군은 objects.reflection 을 쓸 수 없다 (환경맵을 스캔 색으로 만든다)", metrics)
     return metrics, None
 
 
@@ -469,9 +471,9 @@ def stage_objects(r):
         r.progress.emit("objects", state["done"], state["total"])
 
     r.script("objects", r.command(SCRIPTS["objects"], r.name, "--min-points", str(r.cfg["objects"]["min_points"]),
-                                  *_texture_color(r)), on_line=on_line)
+                                  *_texture_color(r), *["--reflection"] * r.cfg["objects"]["reflection"]), on_line=on_line)
     rows = r.read_json("objects", "objects/objects.json").get("objects", [])
-    keys = ("points", "visual_triangles", "collision_triangles", "texture_px")
+    keys = ("points", "visual_triangles", "collision_triangles", "texture_px", "roughness")
     items = [dict(id=row["name"], **{k: row[k] for k in keys if k in row}) for row in rows]
     metrics = dict(models=len(rows), visual_triangles=sum(row.get("visual_triangles", 0) for row in rows),
                    collision_triangles=sum(row.get("collision_triangles", 0) for row in rows))

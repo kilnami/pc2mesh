@@ -68,6 +68,7 @@ ARGS = {   # 설정 키 → (스크립트, 그 값이 가는 인자)
     ("run", "tile_workers"): ("38_tiles.py", "--tile-workers"),
 }
 FLAGS = {   # 켜고 끄는 설정 키 → (스크립트, 깃발, 깃발을 줄 때의 설정 값)
+    ("objects", "reflection"): ("43_object_models.py", "--reflection", True),
     ("tiles", "floor_patch"): ("38_tiles.py", "--no-floor-patch", False),
     ("tiles", "wall_skirt"): ("38_tiles.py", "--no-wall-skirt", False),
     ("tiles", "floor_support"): ("38_tiles.py", "--floor-support", True),
@@ -134,7 +135,7 @@ def test_config_fills_defaults():
     cfg = config.resolve({"schema": config.SCHEMA, "tiles": {"tile_size": 10}})
     assert set(cfg) == {"schema", *config.SPEC}
     assert cfg["tiles"]["tile_size"] == 10 and cfg["tiles"]["texture_px"] == 4096
-    assert cfg["objects"] == {"enabled": False, "method": "sam3", "min_points": 300}
+    assert cfg["objects"] == {"enabled": False, "method": "sam3", "min_points": 300, "reflection": False}
     assert cfg["gpu"] == {"python": None} and cfg["run"] == {"tile_workers": 1}
 
 
@@ -169,6 +170,8 @@ def test_density_quantile_follows_objects():
     ({"schema": config.SCHEMA, "objects": {"method": "magic"}}, "objects.method"),
     ({"schema": config.SCHEMA, "objects": {"enabled": True}}, "gpu.python"),
     ({"schema": config.SCHEMA, "world": {"gazebo": "garden"}}, "world.gazebo"),
+    ({"schema": config.SCHEMA, "objects": {"reflection": True}, "world": {"gazebo": "harmonic"}}, "objects.enabled"),
+    ({"schema": config.SCHEMA, "objects": {"enabled": True, "method": "geometry", "reflection": True}}, "harmonic"),
     ({"schema": config.SCHEMA, "libraries": {"tangent": "geogram"}}, "libraries.tangent"),
     ({"schema": config.SCHEMA, "run": {"tile_workers": 0}}, "run.tile_workers"),
     ({"schema": config.SCHEMA, "run": {"tile_workers": 2.0}}, "run.tile_workers"),
@@ -365,6 +368,21 @@ def test_scan_texture_color_reaches_every_script_that_needs_it(repo):
     assert proc.returncode == 0, proc.stderr
     assert "--color-cloud" in repo.argv("31")
     assert has(repo.argv("43"), "--texture-color", "scan") and has(repo.argv("38"), "--texture-color", "scan")
+
+
+def test_reflection_reaches_only_the_object_models(repo):
+    """objects.reflection 은 43번에만 간다."""
+    settings = dict(objects={"enabled": True, "method": "geometry", "reflection": True}, world={"gazebo": "harmonic"})
+    proc = repo.run(repo.config(**settings))
+    assert proc.returncode == 0, proc.stderr
+    assert "--reflection" in repo.argv("43") and "--reflection" not in repo.argv("38")
+
+
+def test_reflection_needs_colors(repo):
+    settings = dict(objects={"enabled": True, "method": "geometry", "reflection": True}, world={"gazebo": "harmonic"})
+    proc = repo.run(repo.config(**settings), env={"FAKE_COLORS": "0"})
+    assert proc.returncode == 1
+    assert repo.result()["error"]["code"] == "prepare.no_colors" and [c["script"] for c in repo.called()] == ["31"]
 
 
 def test_input_name_becomes_a_safe_folder_name(repo):
