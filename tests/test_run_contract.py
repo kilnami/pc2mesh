@@ -72,6 +72,7 @@ FLAGS = {   # 켜고 끄는 설정 키 → (스크립트, 깃발, 깃발을 줄 
     ("tiles", "floor_patch"): ("38_tiles.py", "--no-floor-patch", False),
     ("tiles", "wall_skirt"): ("38_tiles.py", "--no-wall-skirt", False),
     ("tiles", "floor_support"): ("38_tiles.py", "--floor-support", True),
+    ("tiles", "fill_visual"): ("38_tiles.py", "--fill-visual", True),
 }
 
 
@@ -367,6 +368,15 @@ def test_scan_texture_color_reaches_every_script_that_needs_it(repo):
     assert proc.returncode == 0, proc.stderr
     assert "--color-cloud" in repo.argv("31")
     assert has(repo.argv("43"), "--texture-color", "scan") and has(repo.argv("38"), "--texture-color", "scan")
+
+
+@pytest.mark.parametrize("fill", [False, True])
+def test_fill_visual_reaches_tiles_and_objects(repo, fill):
+    """tiles.fill_visual 하나로 43번과 38번이 같이 켜지고, 기본은 둘 다 꺼져 있다."""
+    tiles = {"fill_visual": True} if fill else {}
+    proc = repo.run(repo.config(objects={"enabled": True, "method": "geometry"}, tiles=tiles))
+    assert proc.returncode == 0, proc.stderr
+    assert [("--fill-visual" in repo.argv(n)) for n in ("43", "38")] == [fill, fill]
 
 
 def test_reflection_reaches_only_the_object_models(repo):
