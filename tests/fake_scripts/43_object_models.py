@@ -12,6 +12,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("name")
 ap.add_argument("--min-points", type=int, default=300)
 ap.add_argument("--texture-color", choices=["vertex", "scan"], default="vertex")
+ap.add_argument("--fill-visual", action="store_true")
 a = ap.parse_args()
 folder = DATA_DIR / a.name
 objects = json.loads((folder / "objects.json").read_text())["objects"]

@@ -387,6 +387,11 @@ def _texture_color(r):
     return ["--texture-color", "scan"] if r.cfg["tiles"]["texture_color"] == "scan" else []
 
 
+def _fill_visual(r):
+    """보기용 메시의 빈 곳을 메우면 38·43번에 줄 인자."""
+    return ["--fill-visual"] * r.cfg["tiles"]["fill_visual"]
+
+
 def stage_prepare(r):
     c = r.cfg["prepare"]
     r.script("prepare", r.command(SCRIPTS["prepare"], str(r.input), "--name", r.name, "--no-view",
@@ -469,7 +474,7 @@ def stage_objects(r):
         r.progress.emit("objects", state["done"], state["total"])
 
     r.script("objects", r.command(SCRIPTS["objects"], r.name, "--min-points", str(r.cfg["objects"]["min_points"]),
-                                  *_texture_color(r)), on_line=on_line)
+                                  *_texture_color(r), *_fill_visual(r)), on_line=on_line)
     rows = r.read_json("objects", "objects/objects.json").get("objects", [])
     keys = ("points", "visual_triangles", "collision_triangles", "texture_px")
     items = [dict(id=row["name"], **{k: row[k] for k in keys if k in row}) for row in rows]
@@ -494,7 +499,7 @@ def stage_tiles(r):
     c = r.cfg["tiles"]
     argv = r.command(SCRIPTS["tiles"], r.name, "--gz", r.cfg["world"]["gazebo"], "--tile-size", _num(c["tile_size"]),
                   "--overlap", _num(c["overlap"]), "--texture-px", str(c["texture_px"]), "--density-quantile", _num(c["density_quantile"]),
-                  "--tile-workers", str(r.cfg["run"]["tile_workers"]), *_texture_color(r))
+                  "--tile-workers", str(r.cfg["run"]["tile_workers"]), *_texture_color(r), *_fill_visual(r))
     for key, flag in (("grid", "--grid"), ("depth", "--depth"), ("visual_total", "--visual-total"), ("collision_total", "--collision-total")):
         if c[key] is not None:
             argv += [flag, str(c[key])]

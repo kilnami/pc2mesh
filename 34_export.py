@@ -93,6 +93,10 @@ PATCH_RING = 1             # 바닥 패치: 구멍 칸 둘레로 이만큼 칸�
 PATCH_BLOCKS = (8, 4)      # 바닥 패치: 큰 빈 자리는 이 칸 수의 정사각형으로 깐다 (삼각형 수를 줄인다)
 FILL_MAX = 2.0             # 바닥 점이 없는 칸(물체 밑)은 바닥이 보이는 곳에서 이 거리 안까지만 메운다 [m]
 FILL_ITER = int(FILL_MAX / FLOOR_CELL)
+FILL_DROP = 0.005          # 보기용 바닥 패치: 이만큼 낮춰 깐다 [m]. 둘레에서 겹치는 진짜 바닥과 같은 높이면 화면에서 번갈아 보인다 (z-fighting)
+FILL_RING = 3              # 보기용 바닥 패치: 둘레로 이만큼 칸을 더 깐다. 낮춰 깔아서 PATCH_RING 이면 멀리서 비스듬히 볼 때 가장자리 밑으로 배경이 비친다
+FILL_FLAT = 0.8            # 보기용 바닥 패치의 색: 법선의 z 가 이 이상인 꼭짓점만 바닥으로 본다 (벽 밑단 색이 묻지 않게)
+FILL_NEIGHBORS = 32        # 보기용 바닥 패치의 색: 가까운 바닥 꼭짓점 이만큼의 색을 거리로 무게를 주어 섞는다
 WALL_BAND = 0.06           # 벽 치마: 벽 평면에서 이 안의 점을 벽 점으로 본다 [m]
 WALL_MIN_POINTS = 5000     # 벽 치마: 평면 하나로 인정하는 벽 점 수 (바닥 위 0.3~2 m, 법선이 수평)
 WALL_MIN_WIDTH = 3.0       # 벽 치마: 평면의 폭이 이 이상이어야 벽으로 본다 [m]
@@ -215,19 +219,20 @@ def full_blocks(mask, s, lo):
     return np.c_[a[ia], b[ib]]
 
 
-def floor_patch(mesh, P, bounds=None):
+def floor_patch(mesh, P, bounds=None, blocks=PATCH_BLOCKS, ring=PATCH_RING):
     """바닥을 덮는 패치 메시와 정보 {holes, unseen}를 돌려준다. 메시에 합치지는 않는다. 덮을 게 없으면 패치는 None.
     덮는 칸 두 가지 (칸 = FLOOR_CELL):
       구멍: 입력 점에 바닥이 있는데 메시가 없는 칸 (floor_hole_ratio 가 세는 칸)
       못 본 바닥: 바닥 점이 아예 없는데 점으로 둘러싸인 범위 안인 칸 (물체 밑 등. unseen_floor_cells).
                   바닥이 보이는 곳에서 FILL_MAX 이내만. 바닥이 평평하다고 보고 주변 높이를 이어 깐다
-    구멍 칸과 못 본 칸의 둘레 PATCH_RING 칸 중 바닥 점이 있는 칸까지 같이 깐다.
+    구멍 칸과 못 본 칸의 둘레 ring 칸 중 바닥 점이 있는 칸까지 같이 깐다.
     둘레까지 까는 이유: 구멍 판정은 칸 중심 한 점이라서 실제 구멍 가장자리는 칸 경계와 안 맞는다. 멀쩡한 면과 겹쳐 틈이 안 남게 한다.
     높이: 멀쩡한 칸에서 잰 메시 바닥 높이를 안쪽으로 번지게 한다 (칸 모서리마다 둘레 네 칸의 평균, 빈 모서리는 이웃 모서리에서 한 겹씩 채움).
     입력 점 높이는 쓰지 않는다: 바닥 점에 벽 밑단과 물체 아랫부분이 섞여 있어서 기존 바닥보다 최대 6 cm 높게 나왔다 (합성 방).
-    삼각형 수: 큰 빈 자리는 PATCH_BLOCKS 칸 정사각형 하나(삼각형 2장)로, 나머지는 칸마다 깐다.
+    삼각형 수: 큰 빈 자리는 blocks 칸 정사각형 하나(삼각형 2장)로, 나머지는 칸마다 깐다. 크기가 다른 정사각형이 맞닿은 선은
+      높이가 고르지 않으면 조금 벌어진다. blocks=() 면 칸마다 깔아서 틈이 없다 (보기용).
     bounds [x0, y0, x1, y1] 를 주면 그 안(과 한 칸 바깥)의 칸만 본다 (타일: 메시가 경계에서 잘려 있어서 그 밖은 구멍으로 잘못 잡힌다)."""
-    r = PATCH_RING
+    r = ring
     cells, _ = floor_cells(P)
     unseen = unseen_floor_cells(P, cells)
 
@@ -280,11 +285,11 @@ def floor_patch(mesh, P, bounds=None):
         return None, info
 
     quads, left = [], inner.copy()
-    for s in PATCH_BLOCKS:                            # 큰 정사각형부터 깔고 남은 칸은 칸마다
-        blocks = full_blocks(left, s, lo)
-        for a, b in blocks:
+    for s in blocks:                                  # 큰 정사각형부터 깔고 남은 칸은 칸마다
+        found = full_blocks(left, s, lo)
+        for a, b in found:
             left[a:a + s, b:b + s] = False
-        quads.append((blocks, s))
+        quads.append((found, s))
     quads.append((np.argwhere(left), 1))
     origin = np.vstack([q for q, _ in quads])
     size = np.concatenate([np.full(len(q), s) for q, s in quads])
@@ -308,6 +313,45 @@ def add_floor_patch(collision, P, bounds=None):
     merged = o3d.geometry.TriangleMesh(collision)
     merged += patch
     return merged, len(patch.triangles), info
+
+
+def color_floor_patch(patch, visual):
+    """바닥 패치 꼭짓점에 보기용 메시의 둘레 바닥 색을 입힌다. 가까운 바닥 꼭짓점 FILL_NEIGHBORS 개의 색을 1 / 거리² 무게로 섞는다.
+    구멍 안쪽은 스캔이 못 본 자리라 무늬는 살아나지 않고 둘레 색이 부드럽게 이어진다. 바닥 꼭짓점이 없으면 보기용 전체에서 찾는다."""
+    V, C, N = (np.asarray(a) for a in (visual.vertices, visual.vertex_colors, visual.vertex_normals))
+    floor = (np.abs(V[:, 2]) < FLOOR_BAND) & (N[:, 2] > FILL_FLAT)
+    if floor.any():
+        V, C = V[floor], C[floor]
+    index = o3d.core.nns.NearestNeighborSearch(o3d.core.Tensor(V.astype(np.float32)))
+    index.knn_index()
+    at, d2 = (a.numpy() for a in index.knn_search(o3d.core.Tensor(np.asarray(patch.vertices, np.float32)), min(FILL_NEIGHBORS, len(V))))
+    w = 1.0 / (d2 + COLOR_BLUR ** 2)
+    patch.vertex_colors = o3d.utility.Vector3dVector(np.einsum("nk,nkc->nc", w / w.sum(axis=1, keepdims=True), C[at]))
+    return patch
+
+
+def visual_floor_patch(visual, P, bounds=None):
+    """보기용 메시의 바닥 구멍을 덮는 색 있는 패치와 floor_patch 의 정보. 덮을 곳이 없으면 패치는 None.
+    충돌용과 같은 floor_patch 를 보기용 메시로 구하고 FILL_DROP 만큼 낮춘다. 칸마다 깐다 (틈으로 배경이 비치지 않게)."""
+    patch, info = floor_patch(visual, P, bounds, blocks=(), ring=FILL_RING)
+    if patch is not None:
+        color_floor_patch(patch, visual).translate((0.0, 0.0, -FILL_DROP))
+    return patch, info
+
+
+def add_back_faces(mesh):
+    """모든 삼각형을 뒤집어 한 벌 더 넣은 메시. bake_texture 뒤에 부른다: 뒤집은 삼각형은 앞면과 같은 텍스처 자리(UV)를 쓴다.
+    Gazebo 는 면을 뒤에서 보면 그리지 않아서, 한쪽만 스캔된 벽과 물체가 뒤에서 뚫려 보인다. 꼭짓점도 따로 두고 법선을 뒤집는다."""
+    V, N, T = np.asarray(mesh.vertices), np.asarray(mesh.vertex_normals), np.asarray(mesh.triangles)
+    uv = np.asarray(mesh.triangle_uvs).reshape(-1, 3, 2)
+    flip = [0, 2, 1]
+    out = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(np.vstack([V, V])),
+                                    o3d.utility.Vector3iVector(np.vstack([T, T[:, flip] + len(V)])))
+    out.vertex_normals = o3d.utility.Vector3dVector(np.vstack([N, -N]))
+    out.triangle_uvs = o3d.utility.Vector2dVector(np.concatenate([uv, uv[:, flip]]).reshape(-1, 2))
+    out.textures = mesh.textures
+    out.triangle_material_ids = o3d.utility.IntVector([0] * (2 * len(T)))
+    return out
 
 
 def find_walls(P, N):

@@ -175,6 +175,8 @@ def main():
                         help=f"점이 이보다 적은 덩어리는 모델로 만들지 않는다 (기본 {MODEL_MIN_POINTS})")
     parser.add_argument("--texture-color", choices=["vertex", "scan"], default="vertex",
                         help="텍스처 색: vertex = 꼭짓점 색을 섞음, scan = 원본 점의 색 (31번 --color-cloud 가 있어야 한다. 삼각형도 줄어든다)")
+    parser.add_argument("--fill-visual", action="store_true",
+                        help="물체를 뒤에서 봐도 보이게 보기용에 뒤집은 면을 한 벌 더 넣는다 (38번 --fill-visual 과 같이 쓴다). 충돌용은 그대로다")
     parser.add_argument("--score-synth", action="store_true", help="합성 방(synth_clutter)이면 정답 물체 메시와 비교")
     args = parser.parse_args()
     o3d.utility.random.seed(0)   # 면 위에서 점을 뽑는 계산이 무작위라서, 같은 입력이면 같은 결과가 나오게 고정
@@ -217,10 +219,10 @@ def main():
             at = before_feet(at) if o["kind"] == "standing" else at
             color = dict(scan=m34.near_scan(scan, at.min(axis=0), at.max(axis=0)), at=at)
         size_px, sizes = m38.write_tile(out / "models" / name, tile, to_local(visual, origin), to_local(collision, origin),
-                                        config=CONFIG, **color)
+                                        config=CONFIG, back_faces=args.fill_visual, **color)
         row = dict(name=name, id=k, pose=[round(float(v), 4) for v in origin] + [0.0, 0.0, 0.0], kind=o["kind"],
                    size=[round(float(v), 3) for v in hi - lo], points=o["points"],
-                   visual_triangles=len(visual.triangles), collision_triangles=len(collision.triangles), texture_px=size_px)
+                   visual_triangles=len(visual.triangles) * (2 if args.fill_visual else 1), collision_triangles=len(collision.triangles), texture_px=size_px)
         line = (f"  {name}: 점 {o['points']:>6,}개 → 정리 {rep['cleaned']:>6,} / 보기용 {len(visual.triangles):>6,} / 충돌용 "
                 f"{len(collision.triangles):>5,}개 | 크기 {np.round(hi - lo, 2)}")
         if args.score_synth:

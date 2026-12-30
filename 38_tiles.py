@@ -72,6 +72,9 @@ TILE_SIZE = 15.0           # --grid 가 없을 때 타일 한 변의 목표 [m] 
 OVERLAP = 1.0              # 타일 바깥으로 이만큼 더 가져와 재구성 [m]
 EDGE_PAD = 0.05            # 점이 있는 범위보다 이만큼 더 넓게 타일 바깥 경계를 잡는다 [m]
 VISUAL_MAX = 1_000_000     # 예산: 타일 하나의 보기용 삼각형
+FILL_SCAN_MIN = 220_000    # --fill-visual 과 --texture-color scan 을 같이 쓸 때 SCAN_VISUAL_MIN 대신 쓰는 값. 바닥 패치 (사무실 타일에서 최대 3만 개)를
+                           # 더해도 512 x 512 = 262,144 칸 안에 들어, 삼각형 하나의 텍스처 칸이 8 px 로 남는다 (넘으면 4 px 로 줄어 색이 뭉개진다)
+FILL_VISUAL_MAX = 450_000  # --fill-visual 일 때 고를 보기용 삼각형 상한. 뒷면까지 두 배가 되고 바닥 패치가 더해져도 VISUAL_MAX 안에 들게 한다
 VISUAL_DENSITY = 4400      # 보기용 최소 밀도 [삼각형/m²]: 예산 100만 개 ÷ (공장 밀도에서 알맞은 타일 15 x 15 m).
                            # 색은 꼭짓점에 실려 있어서 34번의 '10만 개 이상'(4 m² 책상 장면 기준)은 넓은 타일에서 색을 뭉갠다.
                            # 면적당으로 정하면 타일 크기와 상관없이 밀도가 일정하다
@@ -275,6 +278,17 @@ def tile_floor_patch(collision, P, bounds):
     return merged, len(patch.triangles), info
 
 
+def tile_visual_floor(visual, P, bounds):
+    """타일 보기용 메시에 바닥 패치를 합친다 (34번의 visual_floor_patch). (합친 메시, 패치 삼각형 수, 정보)를 돌려준다. 경계에서 자르는 까닭은 tile_floor_patch 와 같다."""
+    patch, info = m34.visual_floor_patch(visual, P, bounds)
+    if patch is None:
+        return visual, 0, info
+    patch = clip_mesh(patch, bounds)
+    merged = o3d.geometry.TriangleMesh(visual)
+    merged += patch
+    return merged, len(patch.triangles), info
+
+
 def tile_wall_skirt(collision, visual, walls, bounds):
     """타일의 충돌용·보기용 메시에 벽 치마를 합친다 (34번의 wall_skirt). (충돌용, 보기용, 치마 삼각형 수, 정보)를 돌려준다.
     치마는 이 타일의 충돌 메시에서 구해서, 타일 경계에서 자른다 (이웃 타일도 같은 선에서 자른다). 보기용에는 벽 색을 입힌다."""
@@ -340,12 +354,14 @@ def model_sdf(tile, floor_z=None):
                                     cz=floor_z - SUPPORT_THICK / 2, sx=x1 - x0, sy=y1 - y0, sz=SUPPORT_THICK)
 
 
-def write_tile(folder, tile, visual, collision, floor_z=None, config=MODEL_CONFIG, scan=None, at=None):
+def write_tile(folder, tile, visual, collision, floor_z=None, config=MODEL_CONFIG, scan=None, at=None, back_faces=False):
     """models/<타일>/ 에 파일을 쓰고 (텍스처 한 변 px, 파일 크기 MB 딕셔너리)를 돌려준다. floor_z 는 바닥 받침 윗면 높이 (None 이면 받침 없음).
     물체 모델(43번)도 이 함수로 쓴다 (tile = {name, bounds}, config = 그 파일 이름을 적은 model.config 양식).
-    scan, at 은 34번 bake_texture 로 간다 (원본 점 색)."""
+    scan, at 은 34번 bake_texture 로 간다 (원본 점 색). back_faces 면 보기용에 뒤집은 면을 한 벌 더 넣는다 (34번 add_back_faces)."""
     folder.mkdir(parents=True, exist_ok=True)
     textured, cell, size = m34.bake_texture(visual, scan, at)
+    if back_faces:
+        textured = m34.add_back_faces(textured)
     collision = o3d.geometry.TriangleMesh(collision)
     collision.vertex_colors = o3d.utility.Vector3dVector(np.zeros((0, 3)))  # 충돌용은 색이 필요 없다
     for m in (textured, collision):
@@ -527,6 +543,9 @@ def main():
                         help="타일마다 바닥 받침 상자(floor_support)를 넣는다. 기본은 뺀다: 받침 아랫면을 바닥으로 읽는 도구는 월드를 올려서 로봇이 못 걷는다")
     parser.add_argument("--texture-color", choices=["vertex", "scan"], default="vertex",
                         help="텍스처 색: vertex = 꼭짓점 색을 섞음, scan = 원본 점의 색 (31번 --color-cloud 가 있어야 한다. 삼각형도 줄어든다)")
+    parser.add_argument("--fill-visual", action="store_true",
+                        help="보기용 메시의 빈 곳을 메운다: 바닥 구멍에 색 있는 바닥 패치를 깔고, 면을 뒤에서 봐도 보이게 뒤집은 면을 한 벌 더 넣는다 "
+                             "(보기용 삼각형이 두 배가 된다. --visual-total 은 뒤집기 전의 수다). 충돌용은 그대로다")
     parser.add_argument("--texture-px", type=int, default=TEXTURE_PX, help=f"타일 텍스처 한 변 목표 [px] (기본 {TEXTURE_PX}). 전체 픽셀을 단일 파일과 맞추려면 4096 / 타일 수의 제곱근")
     args = parser.parse_args()
     if args.tile_workers > 1 and "fork" not in mp.get_all_start_methods():
@@ -557,7 +576,7 @@ def main():
 
     area = {t['name']: (t['bounds'][2] - t['bounds'][0]) * (t['bounds'][3] - t['bounds'][1]) for t in tiles}
     share = lambda total, name: int(total * area[name] / sum(area.values()))   # 타일 몫 (면적 비례)
-    meshes, report = {}, dict(texture_color=args.texture_color, tiles=[], seams=[])
+    meshes, report = {}, dict(texture_color=args.texture_color, fill_visual=args.fill_visual, tiles=[], seams=[])
     t_all = time.time()
 
     def build_tile(t, n_threads=-1):
@@ -582,15 +601,19 @@ def main():
         vis_cap, col_cap = VISUAL_MAX, COLLISION_MAX
         vis_min = min(VISUAL_MAX, max(m34.VISUAL_MIN, int(VISUAL_DENSITY * (b[2] - b[0]) * (b[3] - b[1]))))
         why = f"{VISUAL_DENSITY:,}개/m² x 타일 면적"
-        if scan is not None and vis_min > SCAN_VISUAL_MIN:
-            vis_min, why = SCAN_VISUAL_MIN, "원본 점 색"
+        scan_min = FILL_SCAN_MIN if args.fill_visual else SCAN_VISUAL_MIN
+        if scan is not None and vis_min > scan_min:
+            vis_min, why = scan_min, "원본 점 색"
         if args.visual_total:   # 전체 목표를 면적 비례로 나눈 몫이 최소이자 상한
             vis_cap = vis_min = min(VISUAL_MAX, share(args.visual_total, t["name"]))
             why = f"전체 {args.visual_total:,}개 중 면적 몫"
         if args.collision_total:
             col_cap = min(COLLISION_MAX, share(args.collision_total, t["name"]))
-        rows = make_table(mesh, b, P_floor, extra=[n for n in (vis_cap, col_cap) if n < VISUAL_MAX],
-                          aside=[SCAN_VISUAL_MIN] if scan is not None else [])
+        extra, aside = [n for n in (vis_cap, col_cap) if n < VISUAL_MAX], [scan_min] if scan is not None else []
+        if args.fill_visual and vis_cap > FILL_VISUAL_MAX:   # aside 로 넣어야 충돌용이 그대로다
+            vis_cap, vis_min = FILL_VISUAL_MAX, min(vis_min, FILL_VISUAL_MAX)
+            aside.append(FILL_VISUAL_MAX)
+        rows = make_table(mesh, b, P_floor, extra=extra, aside=aside)
         visual, v_ok = pick(rows, m34.VISUAL_TOL, vis_min, vis_cap)
         collision, c_ok = pick(rows, m34.COLLISION_TOL, 0, col_cap)
         print(f"[선택] 보기용 {len(visual.triangles):,}개 (최소 {vis_min:,}개 = {why}){'' if v_ok else ' (기준 5 mm를 못 맞춤: 예산 안에서 가장 큰 것)'}, "
@@ -600,11 +623,16 @@ def main():
             collision, n_patch, info = tile_floor_patch(collision, P, b)
             print(f"[바닥 패치] 충돌용 바닥 구멍 {before:.1%} → {m34.floor_hole_ratio(collision, P_floor):.1%}, "
                   f"바닥 점이 없는 자리(물체 밑 등) {info['unseen'] * m34.FLOOR_CELL ** 2:.1f} ㎡ 메움 "
-                  f"(삼각형 +{n_patch:,}개 → {len(collision.triangles):,}개). 보기용에는 넣지 않는다")
+                  f"(삼각형 +{n_patch:,}개 → {len(collision.triangles):,}개)"
+                  + ("" if args.fill_visual else ". 보기용에는 넣지 않는다"))
         if walls:   # 벽 밑이 떠 있는 곳을 바닥까지: 충돌용과 보기용 둘 다 (라이다는 보기용을 본다)
             collision, visual, n_skirt, winfo = tile_wall_skirt(collision, visual, walls, b)
             print(f"[벽 치마] 바닥에서 떠 있는 열 {winfo['columns']}개 (폭 {winfo['length']:.1f} m)를 바닥까지 채움, "
                   f"{m34.SKIRT_MAX:g} m 넘게 떠서 둔 열 {winfo['refused']}개. 삼각형 +{n_skirt:,}개 (충돌용·보기용 각각)")
+
+        if args.fill_visual:
+            visual, n_fill, _ = tile_visual_floor(visual, P, b)
+            print(f"[보기용 메우기] 바닥 패치 삼각형 +{n_fill:,}개, 뒷면까지 {2 * len(visual.triangles):,}개")
 
         floor_z = floor_level(pts_tile) if args.floor_support else None
         if floor_z is None:
@@ -612,9 +640,9 @@ def main():
         else:
             print(f"[바닥 받침] 타일 전체 크기 상자, 윗면 z = {floor_z:+.3f} m (바닥 점 높이의 {FLOOR_PCT}% 지점)")
         size, sizes = write_tile(out / "models" / t["name"], t, visual, collision, floor_z,
-                                 scan=None if scan is None else m34.near_scan(scan, b[:2], b[2:]))
+                                 scan=None if scan is None else m34.near_scan(scan, b[:2], b[2:]), back_faces=args.fill_visual)
         print(f"[내보내기] 텍스처 {size} x {size} px, 파일 " + ", ".join(f"{k} {v:.1f} MB" for k, v in sorted(sizes.items())))
-        entry = dict(name=t["name"], bounds=b, visual_triangles=len(visual.triangles),
+        entry = dict(name=t["name"], bounds=b, visual_triangles=len(visual.triangles) * (2 if args.fill_visual else 1),
                      collision_triangles=len(collision.triangles), texture_px=size, floor_support_z=floor_z,
                      visual_ok=v_ok, collision_ok=c_ok, mb=sizes, seconds=round(time.time() - t0))
         print(f"  ({time.time() - t0:.0f}초)")

@@ -51,6 +51,7 @@ SPEC = {
         "floor_support": (False, "bool", "38번 --floor-support"),
         "texture_px": (4096, "texture", "38번 --texture-px"),
         "texture_color": ("vertex", ("vertex", "scan"), "38·43번 --texture-color (scan 이면 31번에 --color-cloud 도 준다)"),
+        "fill_visual": (False, "bool", "38·43번 --fill-visual"),
         "visual_total": (None, "count?", "38번 --visual-total"),
         "collision_total": (None, "count?", "38번 --collision-total"),
     },
