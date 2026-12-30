@@ -39,6 +39,7 @@ SPEC = {
         "enabled": (False, "bool", "42·43번을 돌리고 38번에 --with-objects 를 준다"),
         "method": ("sam3", ("sam3", "geometry"), "42_objects_sam3.py, 42_objects.py"),
         "min_points": (300, "count", "43번 --min-points"),
+        "reflection": (False, "bool", "43번 --reflection (world.gazebo 가 harmonic 일 때만)"),
     },
     "tiles": {
         "tile_size": (15.0, "positive", "38번 --tile-size"),
@@ -136,6 +137,10 @@ def resolve(raw):
             out[section][key] = value
     if out["objects"]["enabled"] and out["objects"]["method"] == "sam3" and not out["gpu"]["python"]:
         raise ConfigError("objects.method 가 sam3 이면 gpu.python (torch·CUDA 가 있는 파이썬)이 있어야 한다")
+    if not out["objects"]["enabled"]:
+        out["objects"]["reflection"] = False   # 따로 뺀 물체에만 넣는다. 실제로 쓰는 값이 result.json 에 남게 끈다
+    if out["objects"]["reflection"] and out["world"]["gazebo"] != "harmonic":
+        raise ConfigError("objects.reflection 은 world.gazebo 가 harmonic 이어야 한다 (fortress 에서는 확인하지 않았다)")
     if out["tiles"]["density_quantile"] is None:
         out["tiles"]["density_quantile"] = OBJECTS_DENSITY_QUANTILE if out["objects"]["enabled"] else DENSITY_QUANTILE
     return out

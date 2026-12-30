@@ -15,6 +15,9 @@
      벗어난 거리 95% 가 COLLISION_TOL 이하인 가장 작은 것 (작은 물체라 34번의 2 cm 보다 엄격하게).
      --texture-color scan 이면 38번처럼 원본 점의 색을 텍스처에 칠하고, 보기용은 SCAN_DENSITIES 를 따라 모양이 SCAN_VISUAL_TOL 안에 드는
      가장 적은 것으로 줄인다.
+     --reflection 이면 보기용 재질에 종류별 거칠기 (ROUGHNESS) 와 스캔 색으로 만든 환경맵 (env_map.py) 을 붙여 은은하게 반사하게 한다.
+     종류는 42_objects_sam3.py 가 objects.json 에 적은 class 다. 42번 기하 방식에는 종류가 없어 모두 ROUGHNESS_DEFAULT 다.
+     책상류와 화분 (MATTE) 은 무광으로 둔다. 메시와 충돌은 그대로다. Gazebo Harmonic 에서만 확인했다.
   5) 모델 폴더: 물체 바닥 중심(xy 범위의 가운데, z = 0)이 모델 원점이다. 메시는 그 원점 기준 좌표이고, 월드에서는
      <include> 의 <pose> 가 원점을 놓을 자리를 정한다. 회전(yaw)은 0 이다 (물체 방향은 아직 안 찾는다).
      38번 write_tile 을 그대로 써서 폴더 구성(visual.obj/mtl, 고유 이름의 텍스처, collision.obj, model.config, model.sdf)이
@@ -55,6 +58,7 @@ import numpy as np
 import open3d as o3d
 
 from common import DATA_DIR, load_color_cloud
+from env_map import scan_env_map
 
 # 파일 이름이 숫자로 시작해서 import 문 대신 씀
 m34 = importlib.import_module("34_export")
@@ -78,8 +82,40 @@ N_SAMPLES = 20_000           # 벗어난 거리를 잴 때 메시 위에서 뽑�
 POISSON_THREADS = 1          # 물체 Poisson은 스레드 하나로. 여럿이면 open3d 0.20이 일꾼 스레드에서 가끔 죽는다
                              # (GPU_PC office3f 물체 75개: 10번 중 1번 SIGSEGV → 스레드 하나로 20번 모두 성공, 21초로 같고 결과도 매번 같다)
 TEXTURE_PX = 1024            # 물체 텍스처 한 변 목표 [px] (삼각형이 적으면 더 작아진다)
+# --reflection: 종류 (42_objects_sam3.py 의 GROUP 을 거친 이름)별 거칠기. 0 = 거울, 1 = 무광. 화면을 보고 고른 가정값이다.
+ROUGHNESS = {"cabinet": 0.5, "trash can": 0.4, "monitor": 0.4, "chair": 0.5, "sofa": 0.75, "box": 0.8}
+ROUGHNESS_DEFAULT = 0.8      # 표에 없거나 종류를 모르는 물체
+STRENGTH = {"chair": 0.35}   # 종류별 반사 세기 (0 = 무광, 표에 없으면 1). 의자는 1 이면 앉는 면이 하얗게 떠서 나무색이 옅어진다
+# 반사를 붙이지 않는 종류. 책상과 조리대는 고르지 않은 윗면을 비스듬히 보면 얼룩이 생기고 (거칠기를 0.35 에서 0.5 로 올려도 줄지 않았다),
+# 화분은 잎이 뿌옇게 뜬다 (사무실 스캔)
+MATTE = ("table", "potted plant")
+ENV_FILE = "env.dds"         # 모델 폴더마다 하나씩 둔다 (폴더만 옮겨도 되게). 이름이 같아도 한 월드 안에서는 내용이 같아 섞여도 된다
 OK_DIST = 0.03               # 채점: 정답 표면에서 이 안이면 맞는 표면 [m] (33번과 같음)
 CONFIG = m34.MODEL_CONFIG.replace("scene.sdf", "model.sdf").replace("34_export.py", "43_object_models.py")
+
+REFLECTIVE = """        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>{strength:g} {strength:g} {strength:g} 1</specular>
+          <pbr>
+            <metal>
+              <albedo_map>{texture}</albedo_map>
+              <roughness>{roughness:g}</roughness>
+              <metalness>0</metalness>
+              <environment_map>{env}</environment_map>
+            </metal>
+          </pbr>
+        </material>
+      </visual>"""
+
+
+def add_reflection(folder, name, roughness, strength, env):
+    """모델 폴더에 환경맵을 넣고 model.sdf 의 보기용에 반사하는 재질을 붙인다 (visual.mtl 의 무광 재질을 덮는다)."""
+    (folder / ENV_FILE).write_bytes(env)
+    sdf = folder / "model.sdf"
+    before, after = sdf.read_text().split("      </visual>")   # 보기용은 하나뿐이다
+    sdf.write_text(before + REFLECTIVE.format(texture=m38.TEXTURE_FILE.format(tile=name), roughness=roughness,
+                                                strength=strength, env=ENV_FILE) + after)
 
 
 def extend_feet(mesh):
@@ -177,6 +213,8 @@ def main():
                         help="텍스처 색: vertex = 꼭짓점 색을 섞음, scan = 원본 점의 색 (31번 --color-cloud 가 있어야 한다. 삼각형도 줄어든다)")
     parser.add_argument("--fill-visual", action="store_true",
                         help="물체를 뒤에서 봐도 보이게 보기용에 뒤집은 면을 한 벌 더 넣는다 (38번 --fill-visual 과 같이 쓴다). 충돌용은 그대로다")
+    parser.add_argument("--reflection", action="store_true",
+                        help="물체가 은은하게 반사하는 재질을 붙인다 (종류별 거칠기 + 스캔 색으로 만든 환경맵. Gazebo Harmonic 에서만 확인)")
     parser.add_argument("--score-synth", action="store_true", help="합성 방(synth_clutter)이면 정답 물체 메시와 비교")
     args = parser.parse_args()
     o3d.utility.random.seed(0)   # 면 위에서 점을 뽑는 계산이 무작위라서, 같은 입력이면 같은 결과가 나오게 고정
@@ -187,6 +225,13 @@ def main():
     pcd = o3d.io.read_point_cloud(str(folder / "normals.ply"))
     P = np.asarray(pcd.points)
     scan = load_color_cloud(folder) if args.texture_color == "scan" else None
+    env = None
+    if args.reflection:
+        if not pcd.has_colors():
+            raise SystemExit("색이 없는 점군이라 --reflection 을 쓸 수 없다")
+        sensors = folder / "virtual_sensors.npy"
+        env, center, empty = scan_env_map(P, np.asarray(pcd.colors), np.load(sensors) if sensors.is_file() else None)
+        print(f"[반사] 환경맵: {np.round(center, 2)} m 에서 본 스캔 색, 빈 방향 {empty:.0%} 는 창·천장·바닥 가정값")
     labels = np.load(folder / "objects.npz")["labels"]
     objects = json.loads((folder / "objects.json").read_text())["objects"]
     out = folder / "objects"
@@ -223,6 +268,10 @@ def main():
         row = dict(name=name, id=k, pose=[round(float(v), 4) for v in origin] + [0.0, 0.0, 0.0], kind=o["kind"],
                    size=[round(float(v), 3) for v in hi - lo], points=o["points"],
                    visual_triangles=len(visual.triangles) * (2 if args.fill_visual else 1), collision_triangles=len(collision.triangles), texture_px=size_px)
+        if env is not None and o.get("class") not in MATTE:
+            row["roughness"] = ROUGHNESS.get(o.get("class"), ROUGHNESS_DEFAULT)
+            strength = STRENGTH.get(o.get("class"), 1.0)
+            add_reflection(out / "models" / name, name, row["roughness"], strength, env)
         line = (f"  {name}: 점 {o['points']:>6,}개 → 정리 {rep['cleaned']:>6,} / 보기용 {len(visual.triangles):>6,} / 충돌용 "
                 f"{len(collision.triangles):>5,}개 | 크기 {np.round(hi - lo, 2)}")
         if args.score_synth:
